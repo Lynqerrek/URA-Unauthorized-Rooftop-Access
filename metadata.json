@@ -1,0 +1,6 @@
+{
+  "name": "San Andreas Locomotion Lab",
+  "description": "Interactive 3D third-person character movement controller recreating GTA San Andreas on-foot physics, animations, and camera dynamics with a custom low-poly character rig.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
