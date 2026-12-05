@@ -1,5 +1,12 @@
 import * as THREE from 'three';
-import { FightingDummy, SurfaceType, SwingingDoor, WorldBoxCollider, WorldSweeper } from './types';
+import {
+  FightingDummy,
+  LadderVolume,
+  SurfaceType,
+  SwingingDoor,
+  WorldBoxCollider,
+  WorldSweeper,
+} from './types';
 
 export const PHYSICS_CONSTANTS = {
   PLAYER_RADIUS: 0.26,
@@ -22,6 +29,7 @@ export interface PhysicsWorldData {
   colliders: WorldBoxCollider[];
   doors: SwingingDoor[];
   dummies: FightingDummy[];
+  ladders?: LadderVolume[];
   sweepers?: WorldSweeper[];
   getBaseSurfaceAt: (x: number, z: number) => SurfaceType;
 }
