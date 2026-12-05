@@ -435,6 +435,10 @@ export class SanAndreasController {
         () => this.centerCameraBehindPlayer()
       );
 
+      if (e.code === 'KeyF' && !wasPressed) {
+        this.combat.handleKickAttackPressed(this.createCombatContext());
+      }
+
       if (e.code === 'KeyV') {
         this.lookBehind = true;
       }

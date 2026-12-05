@@ -38,7 +38,11 @@ export type PunchStrikeType =
   | 'RIGHT_UPPERCUT'
   | 'LEFT_UPPERCUT'
   | 'RIGHT_ELBOW'
-  | 'LEFT_ELBOW';
+  | 'LEFT_ELBOW'
+  | 'FRONT_PUSH_KICK'
+  | 'ROUNDHOUSE_KICK'
+  | 'LOW_LEG_KICK'
+  | 'CLINCH_KNEE';
 
 export type HitBodyPart =
   | 'HEAD'

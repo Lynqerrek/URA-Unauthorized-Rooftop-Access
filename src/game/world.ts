@@ -990,7 +990,8 @@ export function createSanAndreasWorld(
       dummyZ,
       initYaw,
       colliders,
-      doors
+      doors,
+      sampleWorldGround
     );
 
     const ragdollOpts = {
@@ -1022,12 +1023,51 @@ export function createSanAndreasWorld(
         );
 
     let isDeadRagdoll = false;
+    let isTrippedRagdoll = false;
     let koFloorTimer = 0;
     let lastDummyMode = deathRagdoll.mode;
     const _headTmp = new THREE.Vector3();
     const _chestTmp = new THREE.Vector3();
     const _posTmp = new THREE.Vector3();
     const _pelTmp = new THREE.Vector3();
+    const _velTmp = new THREE.Vector3();
+    const _leanTmp = new THREE.Vector3();
+
+    const triggerDummyRagdoll = (
+      impWorldX: number,
+      impWorldY: number,
+      impWorldZ: number,
+      strength: number,
+      isHigh: boolean,
+      strikeType: Parameters<typeof deathRagdoll.enterKnockoutFromLiveRig>[5],
+      hitBodyPart: Parameters<typeof deathRagdoll.enterKnockoutFromLiveRig>[7],
+      trippedWhileAlive: boolean
+    ) => {
+      if (isDeadRagdoll) return;
+      isDeadRagdoll = true;
+      isTrippedRagdoll = trippedWhileAlive && dummyObj.health > 0;
+      koFloorTimer = 0;
+      deathRagdoll.allowAutoGetUp = false;
+      dummyObj.height = 0.36;
+      stance.getStumbleVelocity(_velTmp);
+      deathRagdoll.enterKnockoutFromLiveRig(
+        impWorldX,
+        impWorldY,
+        impWorldZ,
+        strength,
+        isHigh,
+        strikeType,
+        stance.getYaw(),
+        hitBodyPart,
+        _velTmp.x,
+        _velTmp.z,
+        isTrippedRagdoll
+      );
+      deathRagdoll.getPelvisPosition(_pelTmp);
+      dummyObj.x = _pelTmp.x;
+      dummyObj.z = _pelTmp.z;
+      dummyObj.updateHealthBar();
+    };
 
     const dummyObj: FightingDummy = {
       id: 'human_dummy_1',
@@ -1072,6 +1112,7 @@ export function createSanAndreasWorld(
         const flash = THREE.MathUtils.clamp((dummyObj.damageFlashTimer ?? 0) / 1.4, 0, 1);
         const isKO = dummyObj.health <= 0;
         const isGettingUp = isDeadRagdoll && deathRagdoll.mode === 'GET_UP';
+        const isTripped = isDeadRagdoll && !isKO && !isGettingUp;
         const partTag = formatHitPartTag(dummyObj.lastHitBodyPart);
 
         hpCtx.clearRect(0, 0, hpCanvas.width, hpCanvas.height);
@@ -1080,6 +1121,8 @@ export function createSanAndreasWorld(
         hpCtx.fillRect(8, 6, 272, 72);
         hpCtx.strokeStyle = isGettingUp
           ? 'rgba(78, 168, 79, 0.85)'
+          : isTripped
+          ? 'rgba(251, 191, 36, 0.85)'
           : isKO || flash > 0.1
           ? 'rgba(248, 113, 113, 0.85)'
           : 'rgba(255, 255, 255, 0.24)';
@@ -1093,8 +1136,20 @@ export function createSanAndreasWorld(
 
         hpCtx.font = '600 15px "JetBrains Mono", monospace';
         hpCtx.textAlign = 'right';
-        hpCtx.fillStyle = isGettingUp ? '#86efac' : isKO ? '#f87171' : hpRatio <= 0.25 ? '#fca5a5' : '#e7e5e4';
-        hpCtx.fillText(isGettingUp ? 'GETTING UP' : isKO ? 'KO' : `${hpCur} / ${dummyObj.maxHealth}`, 270, 26);
+        hpCtx.fillStyle = isGettingUp
+          ? '#86efac'
+          : isTripped
+          ? '#fbbf24'
+          : isKO
+          ? '#f87171'
+          : hpRatio <= 0.25
+          ? '#fca5a5'
+          : '#e7e5e4';
+        hpCtx.fillText(
+          isGettingUp ? 'GETTING UP' : isTripped ? 'LOST BALANCE' : isKO ? 'KO' : `${hpCur} / ${dummyObj.maxHealth}`,
+          270,
+          26
+        );
 
         hpCtx.fillStyle = 'rgba(0, 0, 0, 0.84)';
         hpCtx.fillRect(18, 34, 252, 10);
@@ -1119,28 +1174,58 @@ export function createSanAndreasWorld(
       },
       applyHitImpulse: (impWorldX, impWorldZ, strength, isHigh, impWorldY = 0, strikeType, hitBodyPart) => {
         if (dummyObj.health <= 0) {
-          if (!isDeadRagdoll) {
-            isDeadRagdoll = true;
-            koFloorTimer = 0;
-            deathRagdoll.allowAutoGetUp = false;
-            dummyObj.height = 0.36;
-            deathRagdoll.enterKnockoutFromLiveRig(
+          if (isDeadRagdoll) {
+            isTrippedRagdoll = false;
+            deathRagdoll.applyStandingImpulse(
               impWorldX,
               impWorldY,
               impWorldZ,
               strength,
               isHigh,
               strikeType,
-              initYaw,
               hitBodyPart
             );
-            deathRagdoll.getPelvisPosition(_pelTmp);
-            dummyObj.x = _pelTmp.x;
-            dummyObj.z = _pelTmp.z;
+            return;
           }
+          triggerDummyRagdoll(
+            impWorldX,
+            impWorldY,
+            impWorldZ,
+            strength,
+            isHigh,
+            strikeType,
+            hitBodyPart,
+            false
+          );
           return;
         }
-        stance.applyHitImpulse(impWorldX, impWorldZ, strength, isHigh, impWorldY, strikeType, hitBodyPart);
+        if (isDeadRagdoll) {
+          deathRagdoll.applyStandingImpulse(
+            impWorldX,
+            impWorldY,
+            impWorldZ,
+            strength,
+            isHigh,
+            strikeType,
+            hitBodyPart
+          );
+          return;
+        }
+        const tripped = Boolean(
+          stance.applyHitImpulse(impWorldX, impWorldZ, strength, isHigh, impWorldY, strikeType, hitBodyPart)
+        );
+        if (tripped) {
+          triggerDummyRagdoll(
+            impWorldX,
+            impWorldY,
+            impWorldZ,
+            strength,
+            isHigh,
+            strikeType,
+            hitBodyPart ?? (strikeType ? undefined : 'L_LEG'),
+            true
+          );
+        }
       },
       stepArticulation: (dt) => {
         if ((dummyObj.damageFlashTimer ?? 0) > 0) {
@@ -1152,7 +1237,7 @@ export function createSanAndreasWorld(
 
         if (isDeadRagdoll) {
           koFloorTimer += dt;
-          if (koFloorTimer >= 1.45) {
+          if (koFloorTimer >= (isTrippedRagdoll ? 1.05 : 1.45)) {
             deathRagdoll.allowAutoGetUp = true;
           }
           deathRagdoll.step(dt);
@@ -1169,7 +1254,9 @@ export function createSanAndreasWorld(
             const standX = cleared.x;
             const standZ = cleared.z;
             const standY = sampleWorldGround(standX, standZ, _pelTmp.y + 0.5);
+            const wasTripped = isTrippedRagdoll && dummyObj.health > 0;
             isDeadRagdoll = false;
+            isTrippedRagdoll = false;
             koFloorTimer = 0;
             deathRagdoll.allowAutoGetUp = false;
             deathRagdoll.reset();
@@ -1181,7 +1268,9 @@ export function createSanAndreasWorld(
             dummyObj.z = standZ;
             dummyObj.baseY = standY;
             dummyObj.height = 1.82;
-            dummyObj.health = maxHealth;
+            if (!wasTripped) {
+              dummyObj.health = maxHealth;
+            }
             dummyObj.lastDamageDealt = 0;
             dummyObj.lastHitBodyPart = undefined;
             dummyObj.updateHealthBar();
@@ -1201,10 +1290,32 @@ export function createSanAndreasWorld(
           return;
         }
 
-        stance.step(dt);
+        const trippedMidStumble = stance.step(dt);
         stance.getWorldPosition(_posTmp);
+        const targetGroundY = sampleWorldGround(_posTmp.x, _posTmp.z, dummyObj.baseY + 0.55);
+        dummyObj.baseY = THREE.MathUtils.damp(dummyObj.baseY, targetGroundY, 16, dt);
+        stance.setBaseY(dummyObj.baseY);
+        humanRig.joints.root.position.y = dummyObj.baseY;
         dummyObj.x = _posTmp.x;
         dummyObj.z = _posTmp.z;
+
+        if (trippedMidStumble && dummyObj.health > 0) {
+          stance.getStumbleLeanDirection(_leanTmp);
+          stance.getStumbleVelocity(_velTmp);
+          const tripSpd = THREE.MathUtils.clamp(_velTmp.length() * 1.45, 2.2, 4.4);
+          triggerDummyRagdoll(
+            _leanTmp.x * tripSpd,
+            0,
+            _leanTmp.z * tripSpd,
+            tripSpd,
+            false,
+            undefined,
+            'L_LEG',
+            true
+          );
+          return;
+        }
+
         stance.getCombatTargetPoints(_headTmp, _chestTmp);
 
         const targetBadgeY = Math.max(_headTmp.y, _chestTmp.y) + 0.44;
@@ -1214,6 +1325,7 @@ export function createSanAndreasWorld(
       },
       resetArticulation: () => {
         isDeadRagdoll = false;
+        isTrippedRagdoll = false;
         koFloorTimer = 0;
         deathRagdoll.allowAutoGetUp = false;
         deathRagdoll.reset();

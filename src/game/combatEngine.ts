@@ -51,24 +51,32 @@ export const PUNCH_BODY_DAMAGE_TABLE: Record<PunchStrikeType, Record<HitBodyPart
   RIGHT_OVERHAND: { HEAD: 24, CHEST: 15, STOMACH: 11, L_ARM: 12, R_ARM: 10, L_LEG: 11, R_LEG: 11 },
   LEFT_ELBOW: { HEAD: 18, CHEST: 13, STOMACH: 12, L_ARM: 10, R_ARM: 10, L_LEG: 9, R_LEG: 9 },
   RIGHT_ELBOW: { HEAD: 20, CHEST: 15, STOMACH: 13, L_ARM: 11, R_ARM: 11, L_LEG: 10, R_LEG: 10 },
+  FRONT_PUSH_KICK: { HEAD: 16, CHEST: 19, STOMACH: 21, L_ARM: 12, R_ARM: 12, L_LEG: 13, R_LEG: 13 },
+  ROUNDHOUSE_KICK: { HEAD: 26, CHEST: 20, STOMACH: 22, L_ARM: 14, R_ARM: 14, L_LEG: 16, R_LEG: 16 },
+  LOW_LEG_KICK: { HEAD: 10, CHEST: 12, STOMACH: 14, L_ARM: 9, R_ARM: 9, L_LEG: 22, R_LEG: 22 },
+  CLINCH_KNEE: { HEAD: 22, CHEST: 18, STOMACH: 25, L_ARM: 11, R_ARM: 11, L_LEG: 14, R_LEG: 14 },
 };
 
 // Distance gates measured on horizontal capsule-to-capsule edgeGap (m)
 export const STRIKE_RANGE_GATES: Record<PunchStrikeType, { minGap: number; maxGap: number }> = {
-  LEFT_ELBOW: { minGap: 0.0, maxGap: 0.44 },
-  RIGHT_ELBOW: { minGap: 0.0, maxGap: 0.44 },
-  LEFT_UPPERCUT: { minGap: 0.0, maxGap: 0.62 },
-  RIGHT_UPPERCUT: { minGap: 0.0, maxGap: 0.62 },
-  LEFT_BODY_HOOK: { minGap: 0.0, maxGap: 0.80 },
-  RIGHT_BODY_HOOK: { minGap: 0.0, maxGap: 0.80 },
-  LEFT_SHOVEL_HOOK: { minGap: 0.0, maxGap: 0.82 },
-  LEFT_HOOK: { minGap: 0.08, maxGap: 0.98 },
-  RIGHT_HOOK: { minGap: 0.08, maxGap: 0.98 },
-  JAB: { minGap: 0.22, maxGap: 1.42 },
-  RIGHT_BODY_CROSS: { minGap: 0.26, maxGap: 1.44 },
-  RIGHT_CROSS: { minGap: 0.30, maxGap: 1.46 },
-  LEFT_OVERHAND: { minGap: 0.44, maxGap: 1.56 },
-  RIGHT_OVERHAND: { minGap: 0.44, maxGap: 1.56 },
+  LEFT_ELBOW: { minGap: 0.0, maxGap: 0.62 },
+  RIGHT_ELBOW: { minGap: 0.0, maxGap: 0.62 },
+  CLINCH_KNEE: { minGap: 0.0, maxGap: 0.88 },
+  LEFT_UPPERCUT: { minGap: 0.0, maxGap: 0.88 },
+  RIGHT_UPPERCUT: { minGap: 0.0, maxGap: 0.88 },
+  LEFT_BODY_HOOK: { minGap: 0.0, maxGap: 1.06 },
+  RIGHT_BODY_HOOK: { minGap: 0.0, maxGap: 1.06 },
+  LEFT_SHOVEL_HOOK: { minGap: 0.0, maxGap: 1.08 },
+  LEFT_HOOK: { minGap: 0.06, maxGap: 1.24 },
+  RIGHT_HOOK: { minGap: 0.06, maxGap: 1.24 },
+  LOW_LEG_KICK: { minGap: 0.12, maxGap: 1.72 },
+  JAB: { minGap: 0.16, maxGap: 1.72 },
+  RIGHT_BODY_CROSS: { minGap: 0.18, maxGap: 1.76 },
+  RIGHT_CROSS: { minGap: 0.18, maxGap: 1.78 },
+  LEFT_OVERHAND: { minGap: 0.28, maxGap: 1.84 },
+  RIGHT_OVERHAND: { minGap: 0.28, maxGap: 1.84 },
+  FRONT_PUSH_KICK: { minGap: 0.20, maxGap: 1.92 },
+  ROUNDHOUSE_KICK: { minGap: 0.24, maxGap: 1.94 },
 };
 
 export interface CombatModeCheckContext {
@@ -103,6 +111,9 @@ export interface CombatContext extends CombatModeCheckContext {
   rightHandJoint: THREE.Object3D;
   leftElbowJoint: THREE.Object3D;
   rightElbowJoint: THREE.Object3D;
+  leftFootJoint: THREE.Object3D;
+  rightFootJoint: THREE.Object3D;
+  rightKneeJoint: THREE.Object3D;
   qHeld?: boolean;
   eHeld?: boolean;
   onSpendStamina: (amount: number) => void;
@@ -126,10 +137,12 @@ export class CombatEngine {
   public punchDuration = 0.34;
   public punchType: PunchStrikeType = 'RIGHT_CROSS';
   public punchQueued = false;
+  public punchQueuedKind: 'punch' | 'kick' = 'punch';
   public punchHitApplied = false;
   public punchComboWindowTimer = 0;
   public punchComboStep = 0;
   public punchOpenerCycle = 0;
+  private kickOpenerCycle = 0;
   public punchLungeVelX = 0;
   public punchLungeVelZ = 0;
   public combatStrikeId = 0;
@@ -212,6 +225,7 @@ export class CombatEngine {
     this.attackModeActive = false;
     this.punchTimer = 0;
     this.punchQueued = false;
+    this.punchQueuedKind = 'punch';
     this.punchHitApplied = false;
     this.punchComboWindowTimer = 0;
     this.punchComboStep = 0;
@@ -232,10 +246,25 @@ export class CombatEngine {
       const p = 1 - this.punchTimer / Math.max(0.01, this.punchDuration);
       if (p >= 0.20) {
         this.punchQueued = true;
+        this.punchQueuedKind = 'punch';
       }
     } else {
       const nextStrike = this.selectNextStrike(ctx, this.punchComboWindowTimer > 0);
       this.startPunch(ctx, nextStrike);
+    }
+  }
+
+  public handleKickAttackPressed(ctx: CombatContext): void {
+    if (!this.canEnterCombatMode(ctx)) return;
+    if (this.punchTimer > 0) {
+      const p = 1 - this.punchTimer / Math.max(0.01, this.punchDuration);
+      if (p >= 0.20) {
+        this.punchQueued = true;
+        this.punchQueuedKind = 'kick';
+      }
+    } else {
+      const nextKick = this.selectNextKickStrike(ctx);
+      this.startPunch(ctx, nextKick);
     }
   }
 
@@ -336,6 +365,8 @@ export class CombatEngine {
           ? 0.24
           : this.punchType === 'RIGHT_ELBOW' || this.punchType === 'LEFT_ELBOW'
           ? 0.29
+          : this.punchType === 'CLINCH_KNEE'
+          ? 0.30
           : this.punchType === 'RIGHT_CROSS' || this.punchType === 'RIGHT_BODY_CROSS'
           ? 0.28
           : this.punchType === 'LEFT_SHOVEL_HOOK'
@@ -344,7 +375,13 @@ export class CombatEngine {
           ? 0.31
           : this.punchType === 'RIGHT_UPPERCUT' || this.punchType === 'LEFT_UPPERCUT'
           ? 0.32
-          : this.punchType === 'RIGHT_OVERHAND' || this.punchType === 'LEFT_OVERHAND'
+          : this.punchType === 'LOW_LEG_KICK'
+          ? 0.33
+          : this.punchType === 'FRONT_PUSH_KICK'
+          ? 0.34
+          : this.punchType === 'RIGHT_OVERHAND' ||
+            this.punchType === 'LEFT_OVERHAND' ||
+            this.punchType === 'ROUNDHOUSE_KICK'
           ? 0.37
           : 0.33;
       if (!this.punchHitApplied && p >= hitPeak) {
@@ -352,7 +389,7 @@ export class CombatEngine {
       }
 
       // Preserve punch lunge momentum into impact peak, then plant crisply
-      const lungeDamp = p < hitPeak ? 4.2 : 14.0;
+      const lungeDamp = p < hitPeak ? 3.8 : 14.0;
       this.punchLungeVelX = THREE.MathUtils.damp(this.punchLungeVelX, 0, lungeDamp, combatDt);
       this.punchLungeVelZ = THREE.MathUtils.damp(this.punchLungeVelZ, 0, lungeDamp, combatDt);
 
@@ -375,11 +412,17 @@ export class CombatEngine {
 
       if ((this.punchQueued && p >= 0.80) || this.punchTimer === 0) {
         const canChainStamina = ctx.infiniteStamina || ctx.exhaustedTimer <= 0;
+        const canChainInput = this.attackModeHeld || this.punchQueuedKind === 'kick';
         const shouldChain =
-          this.punchQueued && this.attackModeHeld && this.canEnterCombatMode(ctx) && canChainStamina;
+          this.punchQueued && canChainInput && this.canEnterCombatMode(ctx) && canChainStamina;
+        const queuedKind = this.punchQueuedKind;
         this.punchQueued = false;
+        this.punchQueuedKind = 'punch';
         if (shouldChain) {
-          const nextStrike = this.selectNextStrike(ctx, true);
+          const nextStrike =
+            queuedKind === 'kick'
+              ? this.selectNextKickStrike(ctx)
+              : this.selectNextStrike(ctx, true);
           this.startPunch(ctx, nextStrike);
         } else if (this.punchTimer === 0) {
           this.punchLungeVelX = 0;
@@ -395,7 +438,7 @@ export class CombatEngine {
 
   public getSoftLockYaw(
     pos: THREE.Vector3,
-    currentRotation: number,
+    _currentRotation: number,
     camYaw: number,
     stationary: boolean
   ): number {
@@ -403,17 +446,12 @@ export class CombatEngine {
     if (this.lockedTargetDummy) {
       const dx = this.lockedTargetDummy.x - pos.x;
       const dz = this.lockedTargetDummy.z - pos.z;
-      const dist = Math.hypot(dx, dz);
-      const fwdX = Math.sin(currentRotation);
-      const fwdZ = Math.cos(currentRotation);
-      const playerDot = dist > 1e-4 ? (dx * fwdX + dz * fwdZ) / dist : 1;
-
       const toTargetYaw = Math.atan2(dx, dz);
       const p =
         this.punchTimer > 0
           ? 1 - this.punchTimer / Math.max(0.01, this.punchDuration)
           : 1;
-      const baseBias =
+      const lockBias =
         this.punchTimer > 0 && p < 0.55
           ? stationary
             ? 0.74
@@ -421,8 +459,6 @@ export class CombatEngine {
           : stationary
           ? 0.46
           : 0.42;
-      const facingScale = THREE.MathUtils.smoothstep(playerDot, 0.15, 0.58);
-      const lockBias = baseBias * facingScale;
       desiredYaw = normalizeAngle(camYaw + shortestAngleDiff(camYaw, toTargetYaw) * lockBias);
     }
     return desiredYaw;
@@ -539,7 +575,7 @@ export class CombatEngine {
       const dx = dummy.x - ctx.pos.x;
       const dz = dummy.z - ctx.pos.z;
       const dist = Math.hypot(dx, dz);
-      if (dist > 3.05) continue;
+      if (dist > 3.35) continue;
 
       this.sampleDummyBodyParts(dummy, this.combatPartsTmp);
 
@@ -552,7 +588,7 @@ export class CombatEngine {
         this.combatCandDirTmp.subVectors(pt, ctx.camCurrentPos).normalize();
         const camDot = this.combatCandDirTmp.dot(this.combatCamFwdTmp);
 
-        const inCamCone = camDot >= 0.72 && playerDot >= 0.20;
+        const inCamCone = camDot >= 0.72;
         const closeFallback = dist <= 1.35 && playerDot >= 0.48 && camDot >= 0.45;
         if (!inCamCone && !closeFallback) continue;
 
@@ -609,10 +645,19 @@ export class CombatEngine {
 
       if (
         this.punchTimer > 0 &&
+        this.punchType === 'LOW_LEG_KICK'
+      ) {
+        this.lockedTargetWorld.copy(
+          bestPart === 'R_LEG' ? bestParts.R_LEG : bestParts.L_LEG
+        );
+      } else if (
+        this.punchTimer > 0 &&
         (this.punchType === 'LEFT_BODY_HOOK' ||
           this.punchType === 'RIGHT_BODY_HOOK' ||
           this.punchType === 'LEFT_SHOVEL_HOOK' ||
-          this.punchType === 'RIGHT_BODY_CROSS') &&
+          this.punchType === 'RIGHT_BODY_CROSS' ||
+          this.punchType === 'CLINCH_KNEE' ||
+          this.punchType === 'FRONT_PUSH_KICK') &&
         (bestPart === 'HEAD' || bestPart === 'CHEST')
       ) {
         this.lockedTargetWorld.copy(bestParts.STOMACH);
@@ -621,7 +666,8 @@ export class CombatEngine {
         (this.punchType === 'LEFT_UPPERCUT' ||
           this.punchType === 'RIGHT_UPPERCUT' ||
           this.punchType === 'LEFT_OVERHAND' ||
-          this.punchType === 'RIGHT_OVERHAND') &&
+          this.punchType === 'RIGHT_OVERHAND' ||
+          this.punchType === 'ROUNDHOUSE_KICK') &&
         bestPart === 'CHEST'
       ) {
         this.lockedTargetWorld.copy(bestParts.HEAD);
@@ -664,14 +710,17 @@ export class CombatEngine {
   }
 
   private isStrikeAllowedAtGap(strike: PunchStrikeType, edgeGap: number): boolean {
-    if (edgeGap > 1.38) {
-      // Closing from outer range only permits long-reach straight/overhand gap closers
+    if (edgeGap > 1.62) {
+      // Closing from outer range only permits long-reach straight/overhand/kick gap closers
       return (
         strike === 'JAB' ||
         strike === 'RIGHT_CROSS' ||
         strike === 'RIGHT_BODY_CROSS' ||
         strike === 'LEFT_OVERHAND' ||
-        strike === 'RIGHT_OVERHAND'
+        strike === 'RIGHT_OVERHAND' ||
+        strike === 'FRONT_PUSH_KICK' ||
+        strike === 'ROUNDHOUSE_KICK' ||
+        strike === 'LOW_LEG_KICK'
       );
     }
     const gate = STRIKE_RANGE_GATES[strike];
@@ -693,19 +742,54 @@ export class CombatEngine {
     return null;
   }
 
+  private selectNextKickStrike(ctx: CombatContext): PunchStrikeType {
+    this.findCombatTarget(ctx);
+    const edgeGap = this.getActiveCombatEdgeGap(ctx.pos, ctx.currentRotation, ctx.crouching);
+    if (ctx.crouching) {
+      return 'LOW_LEG_KICK';
+    }
+    if (ctx.hasActiveMoveInput) {
+      if (ctx.lastMoveFwd < -0.45) {
+        return 'LOW_LEG_KICK';
+      }
+      if (Math.abs(ctx.lastMoveLeft) > 0.45) {
+        return 'ROUNDHOUSE_KICK';
+      }
+      if (ctx.lastMoveFwd > 0.45 && edgeGap <= 0.62) {
+        return 'CLINCH_KNEE';
+      }
+    }
+    if (edgeGap <= 0.46) {
+      const closeKicks: PunchStrikeType[] = ['CLINCH_KNEE', 'LOW_LEG_KICK', 'FRONT_PUSH_KICK'];
+      const picked = closeKicks[this.kickOpenerCycle % closeKicks.length];
+      this.kickOpenerCycle = (this.kickOpenerCycle + 1) % closeKicks.length;
+      return picked;
+    }
+    const kickRotation: PunchStrikeType[] = [
+      'FRONT_PUSH_KICK',
+      'ROUNDHOUSE_KICK',
+      'LOW_LEG_KICK',
+      'ROUNDHOUSE_KICK',
+    ];
+    const picked = kickRotation[this.kickOpenerCycle % kickRotation.length];
+    this.kickOpenerCycle = (this.kickOpenerCycle + 1) % kickRotation.length;
+    return picked;
+  }
+
   private selectNextStrike(ctx: CombatContext, isComboChain: boolean): PunchStrikeType {
     this.findCombatTarget(ctx);
     const edgeGap = this.getActiveCombatEdgeGap(ctx.pos, ctx.currentRotation, ctx.crouching);
-    const upClose = edgeGap <= 0.44;
+    const upClose = edgeGap <= 0.52;
     if (!isComboChain || this.punchComboWindowTimer <= 0) {
       this.punchComboStep = 0;
     }
 
     const fallbackOrder: PunchStrikeType[] =
-      edgeGap <= 0.44
+      edgeGap <= 0.52
         ? [
             'RIGHT_UPPERCUT',
             'LEFT_SHOVEL_HOOK',
+            'CLINCH_KNEE',
             'RIGHT_ELBOW',
             'LEFT_BODY_HOOK',
             'LEFT_UPPERCUT',
@@ -714,7 +798,7 @@ export class CombatEngine {
             'RIGHT_HOOK',
             'LEFT_HOOK',
           ]
-        : edgeGap <= 0.80
+        : edgeGap <= 0.95
         ? [
             'RIGHT_HOOK',
             'LEFT_HOOK',
@@ -724,6 +808,8 @@ export class CombatEngine {
             'LEFT_BODY_HOOK',
             'RIGHT_CROSS',
             'JAB',
+            'LOW_LEG_KICK',
+            'FRONT_PUSH_KICK',
             'RIGHT_UPPERCUT',
             'LEFT_UPPERCUT',
             'RIGHT_OVERHAND',
@@ -732,9 +818,12 @@ export class CombatEngine {
         : [
             'JAB',
             'RIGHT_CROSS',
+            'FRONT_PUSH_KICK',
             'RIGHT_BODY_CROSS',
+            'ROUNDHOUSE_KICK',
             'RIGHT_OVERHAND',
             'LEFT_OVERHAND',
+            'LOW_LEG_KICK',
             'RIGHT_HOOK',
             'LEFT_HOOK',
           ];
@@ -782,11 +871,12 @@ export class CombatEngine {
       return resolveValid(rightSlipCounters, idx, false);
     }
 
-    // Lowered / staggered / floored targets invite rising Uppercuts, Shovel Hooks & Hooks
+    // Lowered / staggered / floored targets invite rising Uppercuts, Shovel Hooks & Low Kicks
     if (this.combatTargetLower && this.lockedTargetDummy) {
       const uppercutPattern: PunchStrikeType[] = [
         'RIGHT_UPPERCUT',
         'LEFT_SHOVEL_HOOK',
+        'LOW_LEG_KICK',
         'LEFT_UPPERCUT',
         'RIGHT_HOOK',
         'RIGHT_OVERHAND',
@@ -802,6 +892,7 @@ export class CombatEngine {
           'LEFT_HOOK',
           'LEFT_SHOVEL_HOOK',
           'LEFT_BODY_HOOK',
+          'LOW_LEG_KICK',
           'LEFT_UPPERCUT',
           'LEFT_ELBOW',
           'JAB',
@@ -814,6 +905,7 @@ export class CombatEngine {
         const rearAngles: PunchStrikeType[] = [
           'RIGHT_HOOK',
           'RIGHT_BODY_CROSS',
+          'ROUNDHOUSE_KICK',
           'RIGHT_BODY_HOOK',
           'RIGHT_OVERHAND',
           'RIGHT_UPPERCUT',
@@ -827,6 +919,7 @@ export class CombatEngine {
       if (ctx.lastMoveFwd < -0.45) {
         const insideCounters: PunchStrikeType[] = [
           'RIGHT_UPPERCUT',
+          'FRONT_PUSH_KICK',
           'LEFT_SHOVEL_HOOK',
           'LEFT_UPPERCUT',
           'RIGHT_ELBOW',
@@ -840,6 +933,7 @@ export class CombatEngine {
           'JAB',
           'RIGHT_CROSS',
           'LEFT_SHOVEL_HOOK',
+          'CLINCH_KNEE',
           'RIGHT_BODY_CROSS',
           'LEFT_HOOK',
           'RIGHT_OVERHAND',
@@ -849,10 +943,11 @@ export class CombatEngine {
     }
 
     if (upClose) {
-      // Close-range pocket: inside shovel/body hooks, rising uppercuts & sharp elbows
+      // Close-range pocket: inside shovel/body hooks, clinch knees, rising uppercuts & sharp elbows
       const elbowPattern: PunchStrikeType[] = [
         'LEFT_SHOVEL_HOOK',
         'RIGHT_UPPERCUT',
+        'CLINCH_KNEE',
         'LEFT_HOOK',
         'RIGHT_ELBOW',
         'LEFT_UPPERCUT',
@@ -862,13 +957,15 @@ export class CombatEngine {
       return resolveValid(elbowPattern, this.punchComboStep, true);
     }
 
-    // Outer gap-closing range: crisp stepping Jab, Straight Cross, Body Cross, or Overhands
-    if (edgeGap >= 0.78 && this.punchComboStep === 0) {
+    // Outer gap-closing range: crisp stepping Jab, Straight Cross, Body Cross, Overhands & Push Kick
+    if (edgeGap >= 0.85 && this.punchComboStep === 0) {
       const gapClosers: PunchStrikeType[] = [
         'JAB',
         'RIGHT_CROSS',
+        'FRONT_PUSH_KICK',
         'RIGHT_BODY_CROSS',
         'RIGHT_OVERHAND',
+        'ROUNDHOUSE_KICK',
         'LEFT_OVERHAND',
       ];
       const idx = this.punchOpenerCycle;
@@ -877,13 +974,14 @@ export class CombatEngine {
       return resolveValid(gapClosers, idx, false);
     }
 
-    // Mid/boxing range: orthodox combination mixing straight shots, body rips, shovel hooks, hooks & uppercuts
+    // Mid/boxing range: orthodox combination mixing punches with occasional kicks & clinch knees
     if (this.punchComboStep === 0) {
       const openerRotation: PunchStrikeType[] = [
         'JAB',
         'RIGHT_CROSS',
         'RIGHT_BODY_CROSS',
         'LEFT_SHOVEL_HOOK',
+        'LOW_LEG_KICK',
         'LEFT_HOOK',
         'RIGHT_OVERHAND',
         'LEFT_BODY_HOOK',
@@ -900,16 +998,16 @@ export class CombatEngine {
     const comboChain: PunchStrikeType[] = [
       'RIGHT_CROSS',
       'LEFT_SHOVEL_HOOK',
+      'LOW_LEG_KICK',
       'RIGHT_BODY_CROSS',
       'LEFT_HOOK',
+      'ROUNDHOUSE_KICK',
       'RIGHT_BODY_HOOK',
       'LEFT_UPPERCUT',
+      'CLINCH_KNEE',
       'RIGHT_OVERHAND',
       'LEFT_BODY_HOOK',
-      'RIGHT_HOOK',
-      'JAB',
-      'RIGHT_UPPERCUT',
-      'LEFT_OVERHAND',
+      'FRONT_PUSH_KICK',
     ];
     return resolveValid(comboChain, this.punchComboStep, true);
   }
@@ -943,7 +1041,7 @@ export class CombatEngine {
         ? 0.34
         : type === 'LEFT_BODY_HOOK' || type === 'LEFT_SHOVEL_HOOK'
         ? 0.36
-        : type === 'RIGHT_BODY_HOOK'
+        : type === 'RIGHT_BODY_HOOK' || type === 'CLINCH_KNEE'
         ? 0.38
         : type === 'LEFT_UPPERCUT'
         ? 0.37
@@ -953,8 +1051,12 @@ export class CombatEngine {
         ? 0.38
         : type === 'RIGHT_HOOK'
         ? 0.40
-        : type === 'LEFT_OVERHAND'
+        : type === 'LOW_LEG_KICK'
+        ? 0.42
+        : type === 'FRONT_PUSH_KICK' || type === 'LEFT_OVERHAND'
         ? 0.44
+        : type === 'ROUNDHOUSE_KICK'
+        ? 0.48
         : 0.46; // RIGHT_OVERHAND
     this.punchTimer = this.punchDuration;
     this.punchQueued = false;
@@ -966,62 +1068,70 @@ export class CombatEngine {
     this.combatStrikeId++;
 
     if (this.lockedTargetDummy) {
-      if (
+      if (type === 'LOW_LEG_KICK') {
+        this.lockedTargetWorld.copy(
+          this.lockedTargetPart === 'R_LEG'
+            ? this.lockedTargetParts.R_LEG
+            : this.lockedTargetParts.L_LEG
+        );
+      } else if (
         (type === 'LEFT_BODY_HOOK' ||
           type === 'RIGHT_BODY_HOOK' ||
           type === 'LEFT_SHOVEL_HOOK' ||
-          type === 'RIGHT_BODY_CROSS') &&
+          type === 'RIGHT_BODY_CROSS' ||
+          type === 'CLINCH_KNEE' ||
+          type === 'FRONT_PUSH_KICK') &&
         (this.lockedTargetPart === 'HEAD' || this.lockedTargetPart === 'CHEST')
       ) {
         this.lockedTargetWorld.copy(this.lockedTargetParts.STOMACH);
+      } else if (
+        type === 'ROUNDHOUSE_KICK' &&
+        this.lockedTargetPart === 'CHEST'
+      ) {
+        this.lockedTargetWorld.copy(this.lockedTargetParts.HEAD);
       } else {
         this.lockedTargetWorld.copy(this.lockedTargetParts[this.lockedTargetPart]);
       }
     }
 
     let nextRotation = ctx.currentRotation;
-    // Soft-lock orientation toward active target when already generally facing them;
-    // avoid snapping 180° onto an off-angle dummy so off-facing punches can miss
     if (this.lockedTargetDummy) {
-      const dx = this.lockedTargetDummy.x - ctx.pos.x;
-      const dz = this.lockedTargetDummy.z - ctx.pos.z;
-      const dist = Math.hypot(dx, dz);
-      const curFwdX = Math.sin(nextRotation);
-      const curFwdZ = Math.cos(nextRotation);
-      const preDot = dist > 1e-4 ? (dx * curFwdX + dz * curFwdZ) / dist : 1;
-      const alignT = THREE.MathUtils.smoothstep(preDot, 0.22, 0.56);
-      const snapFactor = 0.16 + 0.62 * alignT;
-      const toTargetYaw = Math.atan2(dx, dz);
+      const toTargetYaw = Math.atan2(
+        this.lockedTargetDummy.x - ctx.pos.x,
+        this.lockedTargetDummy.z - ctx.pos.z
+      );
       const yawDiff = shortestAngleDiff(nextRotation, toTargetYaw);
-      nextRotation = normalizeAngle(nextRotation + yawDiff * snapFactor);
+      nextRotation = normalizeAngle(nextRotation + yawDiff * 0.86);
     } else {
       const yawDiff = shortestAngleDiff(nextRotation, ctx.camYaw);
-      const camAlign = Math.cos(yawDiff);
-      const camSnap = camAlign >= 0.25 ? 0.65 : 0.24;
-      nextRotation = normalizeAngle(nextRotation + yawDiff * camSnap);
+      nextRotation = normalizeAngle(nextRotation + yawDiff * 0.65);
     }
     ctx.setRotation(nextRotation);
 
     const fwdX = Math.sin(nextRotation);
     const fwdZ = Math.cos(nextRotation);
-    const crouchScale = ctx.crouching ? 0.52 : 1.0;
+    const crouchScale = ctx.crouching ? 0.58 : 1.0;
 
     const baseLunge =
       type === 'RIGHT_OVERHAND' || type === 'LEFT_OVERHAND'
-        ? 2.45
+        ? 2.85
         : type === 'RIGHT_CROSS' || type === 'RIGHT_BODY_CROSS'
-        ? 2.05
+        ? 2.45
+        : type === 'ROUNDHOUSE_KICK' || type === 'FRONT_PUSH_KICK' || type === 'LOW_LEG_KICK'
+        ? 2.20
+        : type === 'CLINCH_KNEE'
+        ? 2.35
         : type === 'RIGHT_UPPERCUT' || type === 'LEFT_UPPERCUT'
-        ? 1.85
+        ? 2.10
         : type === 'RIGHT_HOOK' ||
           type === 'LEFT_HOOK' ||
           type === 'RIGHT_BODY_HOOK' ||
           type === 'LEFT_BODY_HOOK' ||
           type === 'LEFT_SHOVEL_HOOK'
-        ? 1.75
+        ? 2.05
         : type === 'JAB'
-        ? 1.55
-        : 1.25;
+        ? 1.95
+        : 1.55;
 
     let lungeSpd = baseLunge;
     if (this.lockedTargetDummy) {
@@ -1033,24 +1143,42 @@ export class CombatEngine {
       const idealPocket =
         type === 'RIGHT_ELBOW' ||
         type === 'LEFT_ELBOW' ||
+        type === 'CLINCH_KNEE' ||
         type === 'RIGHT_UPPERCUT' ||
         type === 'LEFT_UPPERCUT' ||
         type === 'RIGHT_BODY_HOOK' ||
         type === 'LEFT_BODY_HOOK' ||
         type === 'LEFT_SHOVEL_HOOK'
-          ? 0.44
+          ? 0.40
           : type === 'RIGHT_HOOK' ||
             type === 'LEFT_HOOK' ||
             type === 'LEFT_OVERHAND' ||
             type === 'RIGHT_OVERHAND'
-          ? 0.56
-          : 0.62;
+          ? 0.48
+          : type === 'FRONT_PUSH_KICK' ||
+            type === 'ROUNDHOUSE_KICK' ||
+            type === 'LOW_LEG_KICK'
+          ? 0.68
+          : 0.54;
       const gapDelta = Math.max(0, surfaceGap - idealPocket);
-      const targetCloseSpeed = THREE.MathUtils.clamp(gapDelta * 3.4, 0.25, 1.35);
-      lungeSpd =
-        surfaceGap <= idealPocket + 0.08
-          ? 0.55
-          : Math.min(2.75, baseLunge * 0.65 + targetCloseSpeed);
+      const steppingIn = ctx.hasActiveMoveInput && ctx.lastMoveFwd > 0.25;
+      const steppingBack = ctx.hasActiveMoveInput && ctx.lastMoveFwd < -0.25;
+      if (steppingIn) {
+        const targetCloseSpeed = THREE.MathUtils.clamp(gapDelta * 3.8, 0.40, 2.15);
+        lungeSpd =
+          surfaceGap <= idealPocket + 0.06
+            ? 0.65
+            : Math.min(3.65, baseLunge * 0.72 + targetCloseSpeed);
+      } else if (steppingBack) {
+        lungeSpd = 0.28;
+      } else {
+        // Stationary strike steps into pocket weight-transfer so punches/kicks connect cleanly against backing-up targets
+        const stationaryClose = THREE.MathUtils.clamp(gapDelta * 3.1, 0.35, 2.25);
+        lungeSpd =
+          surfaceGap <= idealPocket + 0.06
+            ? 0.42
+            : Math.min(3.15, baseLunge * 0.62 + stationaryClose);
+      }
     }
 
     lungeSpd *= crouchScale;
@@ -1068,7 +1196,7 @@ export class CombatEngine {
     const leftZ = -Math.sin(ctx.currentRotation);
     const muscleFactor = THREE.MathUtils.clamp(ctx.muscle / 100, 0, 1);
     const punchHeightBottom = ctx.pos.y + 0.05;
-    const punchHeightTop = ctx.pos.y + (ctx.crouching ? 1.25 : 1.88);
+    const punchHeightTop = ctx.pos.y + (ctx.crouching ? 1.25 : 1.92);
 
     const isElbow = this.punchType === 'RIGHT_ELBOW' || this.punchType === 'LEFT_ELBOW';
     const isJab = this.punchType === 'JAB';
@@ -1084,6 +1212,11 @@ export class CombatEngine {
       isShovelHook;
     const isHook =
       this.punchType === 'RIGHT_HOOK' || this.punchType === 'LEFT_HOOK' || isBodyHook;
+    const isFrontPushKick = this.punchType === 'FRONT_PUSH_KICK';
+    const isRoundhouseKick = this.punchType === 'ROUNDHOUSE_KICK';
+    const isLowLegKick = this.punchType === 'LOW_LEG_KICK';
+    const isClinchKnee = this.punchType === 'CLINCH_KNEE';
+    const isKick = isFrontPushKick || isRoundhouseKick || isLowLegKick;
     const isLeftSide =
       isJab ||
       this.punchType === 'LEFT_HOOK' ||
@@ -1094,20 +1227,26 @@ export class CombatEngine {
       this.punchType === 'LEFT_ELBOW';
     const strikeSide: 1 | -1 = isLeftSide ? 1 : -1;
 
-    const strikeReachPad = isElbow
-      ? 0.90
-      : isUppercut || isBodyHook
-      ? 1.12
+    const strikeReachPad = isKick
+      ? 1.72
+      : isElbow
+      ? 1.04
+      : isUppercut || isBodyHook || isClinchKnee
+      ? 1.28
       : isHook
-      ? 1.18
-      : 1.32;
+      ? 1.36
+      : 1.54;
 
     let hitSomething = false;
     let doorHit = false;
     let staminaSpent = 0;
 
-    // Sample world coordinates of the actual striking joint (elbow or fist)
-    const strikeJoint = isElbow
+    // Sample world coordinates of the actual striking joint (foot, knee, elbow, or fist)
+    const strikeJoint = isKick
+      ? ctx.rightFootJoint
+      : isClinchKnee
+      ? ctx.rightKneeJoint
+      : isElbow
       ? isLeftSide
         ? ctx.leftElbowJoint
         : ctx.rightElbowJoint
@@ -1129,26 +1268,40 @@ export class CombatEngine {
       if (dist > maxReach) continue;
 
       const dot = dist > 1e-4 ? (dx * fwdX + dz * fwdZ) / dist : 1;
-      const minFacingDot = isHook || isElbow ? 0.18 : 0.28;
-      if (dot < minFacingDot) continue;
-
-      // When not squarely facing the dummy, punches can miss sometimes
-      const sureFacingDot = isHook || isElbow ? 0.56 : 0.68;
-      if (dot < sureFacingDot) {
-        const t = THREE.MathUtils.clamp((dot - minFacingDot) / (sureFacingDot - minFacingDot), 0, 1);
-        const hitChance = 0.22 + 0.66 * (t * t * (3 - 2 * t));
-        if (Math.random() > hitChance) {
-          continue;
-        }
-      }
+      const minDot = dummy === this.lockedTargetDummy ? 0.24 : 0.42;
+      if (dot < minDot) continue;
 
       // Resolve exact struck body part on this dummy from limb proximity + aim/posture bias
       this.sampleDummyBodyParts(dummy, this.combatPartsTmp);
-      let hitBodyPart: HitBodyPart = 'HEAD';
+      const isStandingDummy = dummy.height >= 1.0;
+      const strikeReachPad3D = isKick
+        ? 0.30
+        : isElbow
+        ? 0.14
+        : isHook || isUppercut || isClinchKnee
+        ? 0.18
+        : 0.24;
+      const getPartHitRadius = (part: HitBodyPart): number => {
+        const base =
+          part === 'CHEST'
+            ? 0.36
+            : part === 'STOMACH'
+            ? 0.34
+            : part === 'HEAD'
+            ? 0.30
+            : 0.28;
+        return base + strikeReachPad3D;
+      };
+
+      let hitBodyPart: HitBodyPart | null = null;
       let bestPartScore = Infinity;
       for (const part of HIT_BODY_PARTS) {
         const pt = this.combatPartsTmp[part];
-        let score = this.combatFistWorldTmp.distanceTo(pt);
+        const fistDist = this.combatFistWorldTmp.distanceTo(pt);
+        if (isStandingDummy && fistDist > getPartHitRadius(part)) {
+          continue;
+        }
+        let score = fistDist;
         if (dummy === this.lockedTargetDummy && part === this.lockedTargetPart) {
           score -= 0.08;
         }
@@ -1156,7 +1309,16 @@ export class CombatEngine {
           if (part === 'STOMACH' || part === 'L_LEG' || part === 'R_LEG') score -= 0.12;
           else if (part === 'HEAD') score += 0.26;
         }
-        if (isBodyHook || isBodyCross) {
+        if (isLowLegKick) {
+          if (part === 'L_LEG' || part === 'R_LEG') score -= 0.26;
+          else score += 0.18;
+        } else if (isClinchKnee || isFrontPushKick) {
+          if (part === 'STOMACH') score -= 0.18;
+          else if (part === 'CHEST') score -= 0.10;
+        } else if (isRoundhouseKick) {
+          if (part === 'HEAD') score -= 0.10;
+          else if (part === 'CHEST' || part === 'STOMACH') score -= 0.05;
+        } else if (isBodyHook || isBodyCross) {
           if (part === 'STOMACH') score -= 0.14;
           else if (part === 'CHEST') score -= 0.05;
         } else if (isUppercut) {
@@ -1170,6 +1332,8 @@ export class CombatEngine {
           hitBodyPart = part;
         }
       }
+
+      if (!hitBodyPart) continue;
 
       const baseDmg = PUNCH_BODY_DAMAGE_TABLE[this.punchType][hitBodyPart];
       const dmg = Math.max(2, Math.round(baseDmg * (0.90 + muscleFactor * 0.20)));
@@ -1208,6 +1372,14 @@ export class CombatEngine {
       const knockStrength =
         (isJab
           ? 3.8
+          : isFrontPushKick
+          ? 9.2
+          : isRoundhouseKick
+          ? 8.8
+          : isLowLegKick
+          ? 7.2
+          : isClinchKnee
+          ? 7.6
           : isOverhand
           ? 7.8
           : isUppercut || isShovelHook
@@ -1224,14 +1396,19 @@ export class CombatEngine {
         this.punchType === 'RIGHT_HOOK' ||
         this.punchType === 'RIGHT_BODY_HOOK' ||
         this.punchType === 'RIGHT_ELBOW' ||
-        this.punchType === 'RIGHT_OVERHAND'
-          ? 3.2
+        this.punchType === 'RIGHT_OVERHAND' ||
+        isRoundhouseKick
+          ? isRoundhouseKick
+            ? 4.6
+            : 3.2
           : this.punchType === 'LEFT_HOOK' ||
             this.punchType === 'LEFT_BODY_HOOK' ||
             isShovelHook ||
             this.punchType === 'LEFT_ELBOW' ||
             this.punchType === 'LEFT_OVERHAND'
           ? -3.2
+          : isLowLegKick
+          ? 2.8
           : hitBodyPart === 'L_ARM' || hitBodyPart === 'L_LEG'
           ? -1.6
           : hitBodyPart === 'R_ARM' || hitBodyPart === 'R_LEG'
@@ -1240,10 +1417,18 @@ export class CombatEngine {
 
       const impWorldY = isUppercut
         ? 5.6
+        : isClinchKnee
+        ? 4.2
         : isShovelHook
         ? 2.2
         : isOverhand
         ? -4.4
+        : isLowLegKick
+        ? -2.8
+        : isFrontPushKick
+        ? 0.45
+        : isRoundhouseKick
+        ? 1.65
         : isBodyHook || isBodyCross || hitBodyPart === 'STOMACH'
         ? -2.1
         : hitBodyPart === 'HEAD'
@@ -1278,33 +1463,59 @@ export class CombatEngine {
         contactX,
         contactY,
         contactZ,
-        isJab ? 0.45 : isOverhand ? 0.96 : isElbow || isUppercut ? 0.88 : isBodyHook || isBodyCross ? 0.80 : 0.74
+        isJab
+          ? 0.45
+          : isRoundhouseKick || isFrontPushKick || isOverhand
+          ? 0.96
+          : isElbow || isUppercut || isClinchKnee
+          ? 0.88
+          : isBodyHook || isBodyCross || isLowLegKick
+          ? 0.80
+          : 0.74
       );
 
-      // Spring-driven arm collision recoil + hit-stop + heavy camera recoil
+      // Spring-driven limb collision recoil + hit-stop + heavy camera recoil
       this.combatImpactSeq++;
       this.combatImpactSide = strikeSide;
       this.combatImpactDirWorld.set(impWorldX, impWorldY * 0.35, impWorldZ).normalize();
-      this.combatImpactStrength = isJab ? 0.65 : isOverhand ? 1.55 : isUppercut || isShovelHook ? 1.35 : 1.15;
+      this.combatImpactStrength = isJab
+        ? 0.65
+        : isRoundhouseKick || isFrontPushKick || isOverhand
+        ? 1.55
+        : isUppercut || isShovelHook || isClinchKnee
+        ? 1.35
+        : 1.15;
 
       this.punchHitStopTimer = isJab
         ? 0.018
-        : isOverhand || isElbow
+        : isOverhand || isElbow || isRoundhouseKick || isFrontPushKick
         ? 0.048
-        : isUppercut || isBodyHook || isBodyCross
+        : isUppercut || isBodyHook || isBodyCross || isClinchKnee || isLowLegKick
         ? 0.040
         : 0.032;
 
       ctx.onCameraImpactVel(
-        -(isJab ? 1.1 : isOverhand ? 2.6 : isUppercut || isBodyHook || isBodyCross ? 2.2 : 1.95)
+        -(isJab
+          ? 1.1
+          : isOverhand || isRoundhouseKick || isFrontPushKick
+          ? 2.6
+          : isUppercut || isBodyHook || isBodyCross || isClinchKnee
+          ? 2.2
+          : 1.95)
       );
-      this.camFovKick += isJab ? 0.9 : isOverhand ? 2.4 : isUppercut || isBodyHook || isBodyCross ? 1.9 : 1.6;
-      this.camPunchRollVel += strikeSide * (isJab ? 0.14 : isOverhand ? 0.38 : 0.26);
+      this.camFovKick += isJab
+        ? 0.9
+        : isOverhand || isRoundhouseKick || isFrontPushKick
+        ? 2.4
+        : isUppercut || isBodyHook || isBodyCross || isClinchKnee
+        ? 1.9
+        : 1.6;
+      this.camPunchRollVel += strikeSide * (isJab ? 0.14 : isOverhand || isRoundhouseKick ? 0.38 : 0.26);
       hitSomething = true;
     }
 
     if (!hitSomething) {
-      const probeDist = isElbow ? 0.60 : 0.84;
+      const probeDist = isElbow || isClinchKnee ? 0.65 : isKick ? 1.05 : 0.92;
       const fistX = ctx.pos.x + fwdX * probeDist;
       const fistZ = ctx.pos.z + fwdZ * probeDist;
       for (const door of this.physics.world.doors) {

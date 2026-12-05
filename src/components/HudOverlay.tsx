@@ -61,6 +61,10 @@ const STRIKE_LABELS: Record<PunchStrikeType, string> = {
   RIGHT_OVERHAND: 'Right Overhand',
   LEFT_ELBOW: 'Left Elbow',
   RIGHT_ELBOW: 'Right Elbow',
+  FRONT_PUSH_KICK: 'Front Push Kick',
+  ROUNDHOUSE_KICK: 'Roundhouse Kick',
+  LOW_LEG_KICK: 'Low Leg Kick',
+  CLINCH_KNEE: 'Clinch Knee',
 };
 
 const BODY_PART_LABELS: Record<HitBodyPart, string> = {
@@ -306,7 +310,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             )}
 
             <div className="mt-1.5 text-[10px] text-stone-400">
-              Q / E Slip &amp; Counter · WASD + LMB Angles
+              Q / E Slip · WASD + LMB Strikes · F Kicks &amp; Knee
             </div>
           </div>
         )}
@@ -393,7 +397,11 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               </div>
               <div>
                 <span className="font-mono-tabular text-[#7ce07d]">Hold RMB + LMB</span>
-                <span className="text-stone-400"> · Boxing Guard &amp; 14 Strikes</span>
+                <span className="text-stone-400"> · Guard, Punches &amp; Combos</span>
+              </div>
+              <div>
+                <span className="font-mono-tabular text-[#7ce07d]">F (or RMB + F)</span>
+                <span className="text-stone-400"> · Kicks, Low Sweep &amp; Knee</span>
               </div>
               <div>
                 <span className="font-mono-tabular text-[#7ce07d]">Q / E (Guard)</span>

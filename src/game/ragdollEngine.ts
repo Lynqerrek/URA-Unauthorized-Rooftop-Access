@@ -521,7 +521,10 @@ export class ActiveHumanoidRagdoll {
     isHigh: boolean,
     strikeType: PunchStrikeType | undefined,
     yaw: number,
-    hitBodyPart?: HitBodyPart
+    hitBodyPart?: HitBodyPart,
+    extraVelX = 0,
+    extraVelZ = 0,
+    isTrip = false
   ): void {
     const j = this.joints;
     j.root.updateMatrixWorld(true);
@@ -576,7 +579,9 @@ export class ActiveHumanoidRagdoll {
       strikeType === 'LEFT_BODY_HOOK' ||
       strikeType === 'RIGHT_BODY_CROSS' ||
       strikeType === 'LEFT_SHOVEL_HOOK' ||
-      !isHigh;
+      strikeType === 'FRONT_PUSH_KICK' ||
+      strikeType === 'CLINCH_KNEE' ||
+      (!isHigh && strikeType !== undefined);
     const isRightStrike =
       strikeType === 'RIGHT_CROSS' ||
       strikeType === 'RIGHT_BODY_CROSS' ||
@@ -584,12 +589,14 @@ export class ActiveHumanoidRagdoll {
       strikeType === 'RIGHT_BODY_HOOK' ||
       strikeType === 'RIGHT_OVERHAND' ||
       strikeType === 'RIGHT_UPPERCUT' ||
-      strikeType === 'RIGHT_ELBOW';
+      strikeType === 'RIGHT_ELBOW' ||
+      strikeType === 'ROUNDHOUSE_KICK' ||
+      strikeType === 'LOW_LEG_KICK';
     const sideSign = isRightStrike ? 1 : -1;
 
     for (let i = 0; i < SEG_COUNT; i++) {
       const b = this.bodies[i];
-      b.vel.set(dx * 0.85 * pwr, -0.35, dz * 0.85 * pwr);
+      b.vel.set(extraVelX * 0.85 + dx * 0.85 * pwr, -0.35, extraVelZ * 0.85 + dz * 0.85 * pwr);
       b.preVel.copy(b.vel);
       b.angVel.set(0, 0, 0);
       b.touchedGround = false;
@@ -601,34 +608,46 @@ export class ActiveHumanoidRagdoll {
       this.bodies[SEG.PELVIS].pos.y + 0.5
     );
 
-    if (hitBodyPart === 'L_LEG' || hitBodyPart === 'R_LEG') {
+    if (isTrip && !strikeType) {
+      // Natural GTA 5 stumble/lose-balance trip: feet snag underneath while torso carries stumble velocity over them
+      const asym = Math.sin(yaw * 13.7 + extraVelX * 4.1 - extraVelZ * 3.3) >= 0 ? 1 : -1;
+      this.bodies[SEG.PELVIS].vel.set(extraVelX * 0.9 + dx * 0.95 * pwr, -0.85, extraVelZ * 0.9 + dz * 0.95 * pwr);
+      this.bodies[SEG.CHEST].vel.set(extraVelX * 1.25 + dx * 1.65 * pwr, -0.25, extraVelZ * 1.25 + dz * 1.65 * pwr);
+      this.bodies[SEG.HEAD].vel.set(extraVelX * 1.35 + dx * 1.85 * pwr, -0.15, extraVelZ * 1.35 + dz * 1.85 * pwr);
+      this.bodies[SEG.CHEST].angVel.set(tipAxisX * 3.1 * pwr, asym * 2.4, tipAxisZ * 3.1 * pwr);
+      this.bodies[SEG.HEAD].angVel.set(tipAxisX * 3.6 * pwr, asym * 2.1, tipAxisZ * 3.6 * pwr);
+      const tripLeg = hitBodyPart === 'R_LEG' ? SEG.R_SHIN : SEG.L_SHIN;
+      const tripThigh = hitBodyPart === 'R_LEG' ? SEG.R_THIGH : SEG.L_THIGH;
+      this.bodies[tripLeg].vel.set(extraVelX * 0.25 - dx * 0.65, 0.45, extraVelZ * 0.25 - dz * 0.65);
+      this.bodies[tripThigh].vel.set(extraVelX * 0.45, -0.2, extraVelZ * 0.45);
+    } else if (hitBodyPart === 'L_LEG' || hitBodyPart === 'R_LEG') {
       const thighIdx = hitBodyPart === 'L_LEG' ? SEG.L_THIGH : SEG.R_THIGH;
       const shinIdx = hitBodyPart === 'L_LEG' ? SEG.L_SHIN : SEG.R_SHIN;
-      this.bodies[thighIdx].vel.set(dx * 3.1 * pwr, 0.35, dz * 3.1 * pwr);
-      this.bodies[shinIdx].vel.set(dx * 3.8 * pwr, 0.65, dz * 3.8 * pwr);
-      this.bodies[SEG.PELVIS].vel.set(dx * 0.45 * pwr, -1.65, dz * 0.45 * pwr);
+      this.bodies[thighIdx].vel.set(extraVelX + dx * 3.1 * pwr, 0.35, extraVelZ + dz * 3.1 * pwr);
+      this.bodies[shinIdx].vel.set(extraVelX + dx * 3.8 * pwr, 0.65, extraVelZ + dz * 3.8 * pwr);
+      this.bodies[SEG.PELVIS].vel.set(extraVelX * 0.8 + dx * 0.45 * pwr, -1.65, extraVelZ * 0.8 + dz * 0.45 * pwr);
       this.bodies[SEG.CHEST].angVel.set(-tipAxisX * 1.9 * pwr, (hitBodyPart === 'L_LEG' ? -1 : 1) * 2.2, -tipAxisZ * 1.9 * pwr);
     } else if (hitBodyPart === 'STOMACH' || isBodyHook) {
-      this.bodies[SEG.PELVIS].vel.set(dx * 0.8 * pwr, -1.55, dz * 0.8 * pwr);
-      this.bodies[SEG.CHEST].vel.set(dx * 1.35 * pwr, -0.7, dz * 1.35 * pwr);
+      this.bodies[SEG.PELVIS].vel.set(extraVelX + dx * 0.8 * pwr, -1.55, extraVelZ + dz * 0.8 * pwr);
+      this.bodies[SEG.CHEST].vel.set(extraVelX + dx * 1.35 * pwr, -0.7, extraVelZ + dz * 1.35 * pwr);
       this.bodies[SEG.CHEST].angVel.set(-tipAxisX * 2.5 * pwr, sideSign * 1.8, -tipAxisZ * 2.5 * pwr);
       this.bodies[SEG.HEAD].angVel.set(-tipAxisX * 2.8 * pwr, sideSign * 1.6, -tipAxisZ * 2.8 * pwr);
     } else if (isUppercut) {
-      this.bodies[SEG.PELVIS].vel.set(dx * 0.95 * pwr, -0.85, dz * 0.95 * pwr);
-      this.bodies[SEG.CHEST].vel.set(dx * 1.85 * pwr, 0.65, dz * 1.85 * pwr);
-      this.bodies[SEG.HEAD].vel.set(dx * 2.55 * pwr, 1.55 + Math.max(0, impWorldY * 0.08), dz * 2.55 * pwr);
+      this.bodies[SEG.PELVIS].vel.set(extraVelX + dx * 0.95 * pwr, -0.85, extraVelZ + dz * 0.95 * pwr);
+      this.bodies[SEG.CHEST].vel.set(extraVelX + dx * 1.85 * pwr, 0.65, extraVelZ + dz * 1.85 * pwr);
+      this.bodies[SEG.HEAD].vel.set(extraVelX + dx * 2.55 * pwr, 1.55 + Math.max(0, impWorldY * 0.08), extraVelZ + dz * 2.55 * pwr);
       this.bodies[SEG.CHEST].angVel.set(tipAxisX * 2.8 * pwr, sideSign * 1.4, tipAxisZ * 2.8 * pwr);
       this.bodies[SEG.HEAD].angVel.set(tipAxisX * 4.8 * pwr, sideSign * 1.8, tipAxisZ * 4.8 * pwr);
     } else if (isOverhand) {
-      this.bodies[SEG.PELVIS].vel.set(dx * 1.15 * pwr, -1.35, dz * 1.15 * pwr);
-      this.bodies[SEG.CHEST].vel.set(dx * 1.95 * pwr, -1.05, dz * 1.95 * pwr);
-      this.bodies[SEG.HEAD].vel.set(dx * 2.45 * pwr, -1.45, dz * 2.45 * pwr);
+      this.bodies[SEG.PELVIS].vel.set(extraVelX + dx * 1.15 * pwr, -1.35, extraVelZ + dz * 1.15 * pwr);
+      this.bodies[SEG.CHEST].vel.set(extraVelX + dx * 1.95 * pwr, -1.05, extraVelZ + dz * 1.95 * pwr);
+      this.bodies[SEG.HEAD].vel.set(extraVelX + dx * 2.45 * pwr, -1.45, extraVelZ + dz * 2.45 * pwr);
       this.bodies[SEG.CHEST].angVel.set(tipAxisX * 2.5 * pwr, sideSign * 2.4, tipAxisZ * 2.5 * pwr);
       this.bodies[SEG.HEAD].angVel.set(tipAxisX * 4.2 * pwr, sideSign * 3.1, tipAxisZ * 4.2 * pwr);
     } else {
-      this.bodies[SEG.PELVIS].vel.set(dx * 1.15 * pwr, -0.6, dz * 1.15 * pwr);
-      this.bodies[SEG.CHEST].vel.set(dx * 2.05 * pwr, 0.15, dz * 2.05 * pwr);
-      this.bodies[SEG.HEAD].vel.set(dx * 2.75 * pwr, 0.3, dz * 2.75 * pwr);
+      this.bodies[SEG.PELVIS].vel.set(extraVelX + dx * 1.15 * pwr, -0.6, extraVelZ + dz * 1.15 * pwr);
+      this.bodies[SEG.CHEST].vel.set(extraVelX + dx * 2.05 * pwr, 0.15, extraVelZ + dz * 2.05 * pwr);
+      this.bodies[SEG.HEAD].vel.set(extraVelX + dx * 2.75 * pwr, 0.3, extraVelZ + dz * 2.75 * pwr);
       this.bodies[SEG.CHEST].angVel.set(tipAxisX * 2.9 * pwr, sideSign * 1.9, tipAxisZ * 2.9 * pwr);
       this.bodies[SEG.HEAD].angVel.set(tipAxisX * 4.5 * pwr, sideSign * 2.8, tipAxisZ * 4.5 * pwr);
     }
@@ -641,7 +660,7 @@ export class ActiveHumanoidRagdoll {
       this.bodies[SEG.R_FORE_ARM].vel.set(dx * 3.8 * pwr, 0.9, dz * 3.8 * pwr);
     }
 
-    // Natural knee-buckle collapse on death
+    // Natural knee-buckle collapse on fall/KO
     this.bodies[SEG.L_THIGH].angVel.set(-tipAxisX * 2.3, 0.25, -tipAxisZ * 2.3);
     this.bodies[SEG.R_THIGH].angVel.set(-tipAxisX * 2.0, -0.25, -tipAxisZ * 2.0);
     this.bodies[SEG.L_SHIN].angVel.set(tipAxisX * 3.2, 0, tipAxisZ * 3.2);
@@ -658,13 +677,14 @@ export class ActiveHumanoidRagdoll {
     this.limpTimer = 0;
     this.limpSettleTimer = 0;
     this.limpAirTime = 0;
-    this.anyGroundTouched = true;
-    this.impactStunTimer = 0.65;
+    this.anyGroundTouched = !isTrip;
+    this.impactStunTimer = isTrip ? 0.16 : 0.65;
     this.getUpTimer = 0;
     this.getUpFinishedFlag = false;
     this.impactPeakSpeed = 0;
     this.currentYaw = yaw;
     this.lastGroundCheckY = pelFloor;
+    this.flailSeed = (Math.abs(yaw) * 3.7 + Math.abs(impWorldX - impWorldZ)) % (Math.PI * 2);
 
     this.cacheNearbyColliders();
     this.syncBonesToRig();
@@ -796,11 +816,16 @@ export class ActiveHumanoidRagdoll {
     const isShovelHook = strikeType === 'LEFT_SHOVEL_HOOK';
     const isUppercut = strikeType === 'RIGHT_UPPERCUT' || strikeType === 'LEFT_UPPERCUT';
     const isOverhand = strikeType === 'RIGHT_OVERHAND' || strikeType === 'LEFT_OVERHAND';
+    const isFrontPushKick = strikeType === 'FRONT_PUSH_KICK';
+    const isClinchKnee = strikeType === 'CLINCH_KNEE';
+    const isLowLegKick = strikeType === 'LOW_LEG_KICK';
     const isBodyHook =
       strikeType === 'RIGHT_BODY_HOOK' ||
       strikeType === 'LEFT_BODY_HOOK' ||
       isBodyCross ||
-      isShovelHook;
+      isShovelHook ||
+      isFrontPushKick ||
+      isClinchKnee;
     const isRightStrike =
       strikeType === 'RIGHT_CROSS' ||
       strikeType === 'RIGHT_BODY_CROSS' ||
@@ -808,90 +833,114 @@ export class ActiveHumanoidRagdoll {
       strikeType === 'RIGHT_BODY_HOOK' ||
       strikeType === 'RIGHT_OVERHAND' ||
       strikeType === 'RIGHT_UPPERCUT' ||
-      strikeType === 'RIGHT_ELBOW';
+      strikeType === 'RIGHT_ELBOW' ||
+      strikeType === 'ROUNDHOUSE_KICK' ||
+      strikeType === 'LOW_LEG_KICK';
     const sideSign = isRightStrike ? 1 : -1;
 
     const part: HitBodyPart =
-      hitBodyPart ?? (isBodyHook || !isHigh ? 'STOMACH' : 'HEAD');
+      hitBodyPart ??
+      (isLowLegKick
+        ? 'L_LEG'
+        : isBodyHook || !isHigh
+        ? 'STOMACH'
+        : 'HEAD');
 
-    // Keep feet planted in the pocket (brief rock timer instead of drifting anchor backward)
-    this.standStaggerTimer = Math.max(this.standStaggerTimer, 0.34);
+    // Allow stumbling across floor during punches/shoves before gently regaining stance
+    this.standStaggerTimer = Math.max(this.standStaggerTimer, strikeType ? 0.42 : 0.56);
 
-    // Planted pelvis absorbs shot downward + slight sway; chest & struck zone whip & twist dramatically
-    this.bodies[SEG.PELVIS].vel.x += dx * 0.65 * pwr;
-    this.bodies[SEG.PELVIS].vel.z += dz * 0.65 * pwr;
-    this.bodies[SEG.PELVIS].vel.y -= 0.42 * pwr;
-    this.bodies[SEG.CHEST].vel.x += dx * 2.15 * pwr;
-    this.bodies[SEG.CHEST].vel.z += dz * 2.15 * pwr;
-    this.bodies[SEG.CHEST].angVel.y += sideSign * 2.4 * pwr;
+    if (!strikeType) {
+      // Walk-into / shoulder shove: turns yaw & nudges COM into a catch-step without forcing an instant collapse
+      const leftX = Math.cos(this.currentYaw);
+      const leftZ = -Math.sin(this.currentYaw);
+      const alongLeft = dx * leftX + dz * leftZ;
+      const spinSign = Math.abs(alongLeft) > 0.12 ? (alongLeft > 0 ? 1 : -1) : 1;
+      this.currentYaw = normalizeAngleRad(this.currentYaw + (alongLeft * 0.20 + spinSign * 0.12) * pwr);
+      this.bodies[SEG.PELVIS].vel.x += dx * 1.45 * pwr;
+      this.bodies[SEG.PELVIS].vel.z += dz * 1.45 * pwr;
+      this.bodies[SEG.PELVIS].vel.y -= 0.25 * pwr;
+      this.bodies[SEG.CHEST].vel.x += dx * 2.1 * pwr;
+      this.bodies[SEG.CHEST].vel.z += dz * 2.1 * pwr;
+      this.bodies[SEG.CHEST].angVel.x += tipAxisX * 2.6 * pwr;
+      this.bodies[SEG.CHEST].angVel.y += spinSign * 2.8 * pwr;
+      this.bodies[SEG.CHEST].angVel.z += tipAxisZ * 2.6 * pwr;
+      this.bodies[SEG.HEAD].angVel.x += tipAxisX * 2.8 * pwr;
+      this.bodies[SEG.HEAD].angVel.z += tipAxisZ * 2.8 * pwr;
+    } else {
+      // Planted pelvis absorbs shot downward + slight sway; chest & struck zone whip & twist dramatically
+      this.bodies[SEG.PELVIS].vel.x += dx * 0.95 * pwr;
+      this.bodies[SEG.PELVIS].vel.z += dz * 0.95 * pwr;
+      this.bodies[SEG.PELVIS].vel.y -= 0.42 * pwr;
+      this.bodies[SEG.CHEST].vel.x += dx * 2.35 * pwr;
+      this.bodies[SEG.CHEST].vel.z += dz * 2.35 * pwr;
+      this.bodies[SEG.CHEST].angVel.y += sideSign * 2.4 * pwr;
 
-    if (part === 'HEAD') {
-      this.bodies[SEG.HEAD].vel.x += dx * 5.6 * pwr;
-      this.bodies[SEG.HEAD].vel.z += dz * 5.6 * pwr;
-      this.bodies[SEG.HEAD].vel.y +=
-        (isUppercut || isShovelHook ? 2.4 : isOverhand ? -1.5 : 0.85) * pwr +
-        Math.max(0, impWorldY * 0.16);
-      this.bodies[SEG.HEAD].angVel.x += tipAxisX * 7.2 * pwr;
-      this.bodies[SEG.HEAD].angVel.y += sideSign * 4.2 * pwr;
-      this.bodies[SEG.HEAD].angVel.z += tipAxisZ * 7.2 * pwr;
-      this.bodies[SEG.CHEST].vel.x += dx * 1.1 * pwr;
-      this.bodies[SEG.CHEST].vel.z += dz * 1.1 * pwr;
-      this.bodies[SEG.CHEST].angVel.x += tipAxisX * 3.8 * pwr;
-      this.bodies[SEG.CHEST].angVel.z += tipAxisZ * 3.8 * pwr;
-    } else if (part === 'CHEST') {
-      this.bodies[SEG.CHEST].vel.x += dx * 2.4 * pwr;
-      this.bodies[SEG.CHEST].vel.z += dz * 2.4 * pwr;
-      this.bodies[SEG.CHEST].vel.y += 0.45 * pwr;
-      this.bodies[SEG.CHEST].angVel.x += tipAxisX * 4.8 * pwr;
-      this.bodies[SEG.CHEST].angVel.y += sideSign * 3.4 * pwr;
-      this.bodies[SEG.CHEST].angVel.z += tipAxisZ * 4.8 * pwr;
-      this.bodies[SEG.HEAD].angVel.x -= tipAxisX * 3.2 * pwr;
-      this.bodies[SEG.HEAD].angVel.z -= tipAxisZ * 3.2 * pwr;
-    } else if (part === 'STOMACH') {
-      // Solar plexus / liver / shovel crunch: pelvis dips, chest folds & twists sharply over the punch
-      const digMult = isShovelHook ? 1.25 : isBodyCross ? 1.15 : 1.0;
-      this.bodies[SEG.PELVIS].vel.x += dx * 1.35 * digMult * pwr;
-      this.bodies[SEG.PELVIS].vel.z += dz * 1.35 * digMult * pwr;
-      this.bodies[SEG.PELVIS].vel.y -= 1.05 * digMult * pwr;
-      this.bodies[SEG.CHEST].angVel.x -= tipAxisX * 4.8 * digMult * pwr;
-      this.bodies[SEG.CHEST].angVel.y += sideSign * 4.0 * digMult * pwr;
-      this.bodies[SEG.CHEST].angVel.z -= tipAxisZ * 4.8 * digMult * pwr;
-      this.bodies[SEG.HEAD].angVel.x -= tipAxisX * 3.6 * digMult * pwr;
-      this.bodies[SEG.HEAD].angVel.z -= tipAxisZ * 3.6 * digMult * pwr;
-    } else if (part === 'L_ARM' || part === 'R_ARM') {
-      const ua = part === 'L_ARM' ? SEG.L_UPPER_ARM : SEG.R_UPPER_ARM;
-      const fa = part === 'L_ARM' ? SEG.L_FORE_ARM : SEG.R_FORE_ARM;
-      const spinSign = part === 'L_ARM' ? -1 : 1;
-      this.bodies[ua].vel.x += dx * 4.8 * pwr;
-      this.bodies[ua].vel.z += dz * 4.8 * pwr;
-      this.bodies[ua].vel.y += 1.2 * pwr;
-      this.bodies[fa].vel.x += dx * 6.2 * pwr;
-      this.bodies[fa].vel.z += dz * 6.2 * pwr;
-      this.bodies[fa].vel.y += 1.6 * pwr;
-      this.bodies[ua].angVel.x += tipAxisX * 5.2 * pwr;
-      this.bodies[ua].angVel.y += spinSign * 4.4 * pwr;
-      this.bodies[ua].angVel.z += tipAxisZ * 5.2 * pwr;
-      this.bodies[SEG.CHEST].angVel.y += spinSign * 3.6 * pwr;
-      this.bodies[SEG.CHEST].angVel.x += tipAxisX * 2.1 * pwr;
-      this.bodies[SEG.CHEST].angVel.z += tipAxisZ * 2.1 * pwr;
-    } else if (part === 'L_LEG' || part === 'R_LEG') {
-      const thigh = part === 'L_LEG' ? SEG.L_THIGH : SEG.R_THIGH;
-      const shin = part === 'L_LEG' ? SEG.L_SHIN : SEG.R_SHIN;
-      const spinSign = part === 'L_LEG' ? -1 : 1;
-      // Kick/sweep the struck leg directly out from under the NPC
-      this.bodies[thigh].vel.x += dx * 4.6 * pwr;
-      this.bodies[thigh].vel.z += dz * 4.6 * pwr;
-      this.bodies[shin].vel.x += dx * 5.8 * pwr;
-      this.bodies[shin].vel.z += dz * 5.8 * pwr;
-      this.bodies[shin].vel.y += 0.9 * pwr;
-      this.bodies[thigh].angVel.x -= tipAxisX * 4.5 * pwr;
-      this.bodies[thigh].angVel.z -= tipAxisZ * 4.5 * pwr;
-      this.bodies[shin].angVel.x += tipAxisX * 5.5 * pwr;
-      this.bodies[shin].angVel.z += tipAxisZ * 5.5 * pwr;
-      this.bodies[SEG.PELVIS].vel.y -= 1.05 * pwr;
-      this.bodies[SEG.CHEST].angVel.x -= tipAxisX * 2.6 * pwr;
-      this.bodies[SEG.CHEST].angVel.y += spinSign * 2.2 * pwr;
-      this.bodies[SEG.CHEST].angVel.z -= tipAxisZ * 2.6 * pwr;
+      if (part === 'HEAD') {
+        this.bodies[SEG.HEAD].vel.x += dx * 5.6 * pwr;
+        this.bodies[SEG.HEAD].vel.z += dz * 5.6 * pwr;
+        this.bodies[SEG.HEAD].vel.y +=
+          (isUppercut || isShovelHook ? 2.4 : isOverhand ? -1.5 : 0.85) * pwr +
+          Math.max(0, impWorldY * 0.16);
+        this.bodies[SEG.HEAD].angVel.x += tipAxisX * 7.2 * pwr;
+        this.bodies[SEG.HEAD].angVel.y += sideSign * 4.2 * pwr;
+        this.bodies[SEG.HEAD].angVel.z += tipAxisZ * 7.2 * pwr;
+        this.bodies[SEG.CHEST].vel.x += dx * 1.1 * pwr;
+        this.bodies[SEG.CHEST].vel.z += dz * 1.1 * pwr;
+        this.bodies[SEG.CHEST].angVel.x += tipAxisX * 3.8 * pwr;
+        this.bodies[SEG.CHEST].angVel.z += tipAxisZ * 3.8 * pwr;
+      } else if (part === 'CHEST') {
+        this.bodies[SEG.CHEST].vel.x += dx * 2.4 * pwr;
+        this.bodies[SEG.CHEST].vel.z += dz * 2.4 * pwr;
+        this.bodies[SEG.CHEST].vel.y += 0.45 * pwr;
+        this.bodies[SEG.CHEST].angVel.x += tipAxisX * 4.8 * pwr;
+        this.bodies[SEG.CHEST].angVel.y += sideSign * 3.4 * pwr;
+        this.bodies[SEG.CHEST].angVel.z += tipAxisZ * 4.8 * pwr;
+        this.bodies[SEG.HEAD].angVel.x -= tipAxisX * 3.2 * pwr;
+        this.bodies[SEG.HEAD].angVel.z -= tipAxisZ * 3.2 * pwr;
+      } else if (part === 'STOMACH') {
+        const digMult = isShovelHook ? 1.25 : isBodyCross ? 1.15 : 1.0;
+        this.bodies[SEG.PELVIS].vel.x += dx * 1.35 * digMult * pwr;
+        this.bodies[SEG.PELVIS].vel.z += dz * 1.35 * digMult * pwr;
+        this.bodies[SEG.PELVIS].vel.y -= 1.05 * digMult * pwr;
+        this.bodies[SEG.CHEST].angVel.x -= tipAxisX * 4.8 * digMult * pwr;
+        this.bodies[SEG.CHEST].angVel.y += sideSign * 4.0 * digMult * pwr;
+        this.bodies[SEG.CHEST].angVel.z -= tipAxisZ * 4.8 * digMult * pwr;
+        this.bodies[SEG.HEAD].angVel.x -= tipAxisX * 3.6 * digMult * pwr;
+        this.bodies[SEG.HEAD].angVel.z -= tipAxisZ * 3.6 * digMult * pwr;
+      } else if (part === 'L_ARM' || part === 'R_ARM') {
+        const ua = part === 'L_ARM' ? SEG.L_UPPER_ARM : SEG.R_UPPER_ARM;
+        const fa = part === 'L_ARM' ? SEG.L_FORE_ARM : SEG.R_FORE_ARM;
+        const spinSign = part === 'L_ARM' ? -1 : 1;
+        this.bodies[ua].vel.x += dx * 4.8 * pwr;
+        this.bodies[ua].vel.z += dz * 4.8 * pwr;
+        this.bodies[ua].vel.y += 1.2 * pwr;
+        this.bodies[fa].vel.x += dx * 6.2 * pwr;
+        this.bodies[fa].vel.z += dz * 6.2 * pwr;
+        this.bodies[fa].vel.y += 1.6 * pwr;
+        this.bodies[ua].angVel.x += tipAxisX * 5.2 * pwr;
+        this.bodies[ua].angVel.y += spinSign * 4.4 * pwr;
+        this.bodies[ua].angVel.z += tipAxisZ * 5.2 * pwr;
+        this.bodies[SEG.CHEST].angVel.y += spinSign * 3.6 * pwr;
+        this.bodies[SEG.CHEST].angVel.x += tipAxisX * 2.1 * pwr;
+        this.bodies[SEG.CHEST].angVel.z += tipAxisZ * 2.1 * pwr;
+      } else if (part === 'L_LEG' || part === 'R_LEG') {
+        const thigh = part === 'L_LEG' ? SEG.L_THIGH : SEG.R_THIGH;
+        const shin = part === 'L_LEG' ? SEG.L_SHIN : SEG.R_SHIN;
+        const spinSign = part === 'L_LEG' ? -1 : 1;
+        this.bodies[thigh].vel.x += dx * 4.6 * pwr;
+        this.bodies[thigh].vel.z += dz * 4.6 * pwr;
+        this.bodies[shin].vel.x += dx * 5.8 * pwr;
+        this.bodies[shin].vel.z += dz * 5.8 * pwr;
+        this.bodies[shin].vel.y += 0.9 * pwr;
+        this.bodies[thigh].angVel.x -= tipAxisX * 4.5 * pwr;
+        this.bodies[thigh].angVel.z -= tipAxisZ * 4.5 * pwr;
+        this.bodies[shin].angVel.x += tipAxisX * 5.5 * pwr;
+        this.bodies[shin].angVel.z += tipAxisZ * 5.5 * pwr;
+        this.bodies[SEG.PELVIS].vel.y -= 1.05 * pwr;
+        this.bodies[SEG.CHEST].angVel.x -= tipAxisX * 2.6 * pwr;
+        this.bodies[SEG.CHEST].angVel.y += spinSign * 2.2 * pwr;
+        this.bodies[SEG.CHEST].angVel.z -= tipAxisZ * 2.6 * pwr;
+      }
     }
 
     if (this.mode === 'ACTIVE_STAND') {
@@ -902,11 +951,11 @@ export class ActiveHumanoidRagdoll {
         this.bodies[SEG.R_UPPER_ARM].angVel.set(-tipAxisX * 2.5 * pwr, 1.1, -tipAxisZ * 2.5 * pwr);
       }
 
-      const legSweepDrop = (part === 'L_LEG' || part === 'R_LEG') && strength >= 3.85;
-      const heavyHeadDrop = part === 'HEAD' && strength >= 4.45;
-      const slamDrop = strength >= 4.85;
+      const legSweepDrop = (part === 'L_LEG' || part === 'R_LEG') && strength >= 3.65;
+      const heavyHeadDrop = part === 'HEAD' && strength >= 4.25;
+      const slamDrop = strength >= 4.55;
       if (legSweepDrop || heavyHeadDrop || slamDrop) {
-        this.bodies[SEG.PELVIS].vel.y += legSweepDrop ? -0.45 : 0.25;
+        this.bodies[SEG.PELVIS].vel.y += legSweepDrop ? -0.45 : 0.2;
         this.bodies[SEG.L_THIGH].angVel.x += -tipAxisX * 2.2 * pwr;
         this.bodies[SEG.L_THIGH].angVel.z += -tipAxisZ * 2.2 * pwr;
         this.bodies[SEG.R_THIGH].angVel.x += -tipAxisX * 1.9 * pwr;
@@ -920,7 +969,7 @@ export class ActiveHumanoidRagdoll {
         this.limpSettleTimer = 0;
         this.limpAirTime = 0;
         this.anyGroundTouched = false;
-        this.impactStunTimer = 0.48;
+        this.impactStunTimer = 0.24;
         this.postStunTimer = 0;
         this.flailSeed = (Math.abs(this.currentYaw) * 3.7 + Math.abs(impWorldX - impWorldZ)) % (Math.PI * 2);
       }
@@ -1153,17 +1202,18 @@ export class ActiveHumanoidRagdoll {
       if (horizSpd > 0.16 || chestUpY < 0.96 || this.standStaggerTimer > 0) {
         this.balanceStepPhase += (3.4 + horizSpd * 5.2) * safeDt;
       }
-      // Keep feet anchored in pocket during punch exchanges (only slowly recenter if upright & calm)
+      // Dynamically step-capture anchor during stumbles so NPC staggers across space like GTA 5
       const anchorFollowRate =
-        this.standStaggerTimer <= 0 && chestUpY > 0.92 && this._comVel.lengthSq() < 1.1 ? 0.65 : 0;
+        this.standStaggerTimer > 0 || horizSpd > 0.35 || chestUpY < 0.94 ? 3.8 : 0.85;
       if (anchorFollowRate > 0) {
+        const lead = this.standStaggerTimer > 0 ? 0.08 : 0;
         const nextAnchorX = THREE.MathUtils.clamp(
-          THREE.MathUtils.damp(this.standAnchorX, pel.pos.x, anchorFollowRate, safeDt),
+          THREE.MathUtils.damp(this.standAnchorX, pel.pos.x + this._comVel.x * lead, anchorFollowRate, safeDt),
           -44,
           44
         );
         const nextAnchorZ = THREE.MathUtils.clamp(
-          THREE.MathUtils.damp(this.standAnchorZ, pel.pos.z, anchorFollowRate, safeDt),
+          THREE.MathUtils.damp(this.standAnchorZ, pel.pos.z + this._comVel.z * lead, anchorFollowRate, safeDt),
           -44,
           44
         );
@@ -1175,9 +1225,9 @@ export class ActiveHumanoidRagdoll {
         );
       }
       if (
-        chestUpY < 0.58 ||
-        pelClearance < 0.52 ||
-        pelClearance > 1.38 ||
+        chestUpY < 0.62 ||
+        pelClearance < 0.55 ||
+        pelClearance > 1.42 ||
         this._comVel.lengthSq() > 4.2 * 4.2
       ) {
         this.mode = 'LIMP';
@@ -1185,7 +1235,7 @@ export class ActiveHumanoidRagdoll {
         this.limpSettleTimer = 0;
         this.limpAirTime = pelClearance > 1.25 ? 0.1 : 0;
         this.anyGroundTouched = false;
-        this.impactStunTimer = 0.34;
+        this.impactStunTimer = 0.24;
         this.postStunTimer = 0;
         this.flailSeed = (Math.abs(this.currentYaw) * 3.7 + Math.abs(pel.vel.x - pel.vel.z)) % (Math.PI * 2);
       }
