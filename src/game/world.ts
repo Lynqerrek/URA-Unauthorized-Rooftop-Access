@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { ActiveHumanoidRagdoll } from './locomotion/activeRagdoll';
+import { sampleWorldGroundHeight } from './physicsEngine';
+import { ActiveHumanoidRagdoll, RagdollEngine } from './ragdollEngine';
 import { HumanDummyBoxingStance } from './locomotion/dummyStance';
 import { createHumanDummyRig } from './playerModel';
 import { ProceduralTextureSet } from './textures';
@@ -15,7 +16,10 @@ export interface WorldEnvironment {
   dispose: () => void;
 }
 
-export function createSanAndreasWorld(textures: ProceduralTextureSet): WorldEnvironment {
+export function createSanAndreasWorld(
+  textures: ProceduralTextureSet,
+  ragdollEngine?: RagdollEngine
+): WorldEnvironment {
   const group = new THREE.Group();
   const colliders: WorldBoxCollider[] = [];
   const ladders: LadderVolume[] = [];
@@ -785,18 +789,8 @@ export function createSanAndreasWorld(textures: ProceduralTextureSet): WorldEnvi
     return 'grass';
   };
 
-  const sampleWorldGround = (x: number, z: number, refY: number): number => {
-    let maxFloor = getBaseSurfaceAt(x, z) === 'asphalt' ? 0.022 : 0.0;
-    for (let i = 0; i < colliders.length; i++) {
-      const box = colliders[i];
-      if (x >= box.minX && x <= box.maxX && z >= box.minZ && z <= box.maxZ) {
-        if (box.maxY <= refY + 0.36 && box.maxY > maxFloor) {
-          maxFloor = box.maxY;
-        }
-      }
-    }
-    return maxFloor;
-  };
+  const sampleWorldGround = (x: number, z: number, refY: number): number =>
+    sampleWorldGroundHeight(colliders, getBaseSurfaceAt, x, z, refY);
 
   // 13. Articulated Human Sparring Dummy (Procedural boxing recoil while alive, 200 HP -> Edge-Slip Ragdoll collapse on KO)
   {
@@ -841,21 +835,32 @@ export function createSanAndreasWorld(textures: ProceduralTextureSet): WorldEnvi
       colliders
     );
 
-    const deathRagdoll = new ActiveHumanoidRagdoll(
-      humanRig.joints,
-      dummyX,
-      dummyZ,
-      initYaw,
-      sampleWorldGround,
-      colliders,
-      {
-        startCalm: true,
-        autoCalmWhenSettled: false,
-        autoGetUp: false,
-        syncRootToWorldZero: false,
-        baseGroundSampler: (x, z) => (getBaseSurfaceAt(x, z) === 'asphalt' ? 0.022 : 0.0),
-      }
-    );
+    const ragdollOpts = {
+      startCalm: true,
+      autoCalmWhenSettled: false,
+      autoGetUp: false,
+      syncRootToWorldZero: false,
+      baseGroundSampler: (x: number, z: number) => (getBaseSurfaceAt(x, z) === 'asphalt' ? 0.022 : 0.0),
+    };
+    const deathRagdoll = ragdollEngine
+      ? ragdollEngine.createHumanoidRagdoll(
+          humanRig.joints,
+          dummyX,
+          dummyZ,
+          initYaw,
+          sampleWorldGround,
+          colliders,
+          ragdollOpts
+        )
+      : new ActiveHumanoidRagdoll(
+          humanRig.joints,
+          dummyX,
+          dummyZ,
+          initYaw,
+          sampleWorldGround,
+          colliders,
+          ragdollOpts
+        );
 
     let isDeadRagdoll = false;
     const _headTmp = new THREE.Vector3();
@@ -1011,6 +1016,7 @@ export function createSanAndreasWorld(textures: ProceduralTextureSet): WorldEnvi
         dummyObj.updateHealthBar();
       },
       dispose: () => {
+        ragdollEngine?.unregisterHumanoidRagdoll(deathRagdoll);
         humanRig.dispose();
         hpTex.dispose();
         hpSpriteMat.dispose();

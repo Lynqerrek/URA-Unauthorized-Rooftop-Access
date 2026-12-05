@@ -6,7 +6,17 @@ import {
   exportLocomotionJson,
   resetPlayerJointsToRest,
 } from './locomotion/animBaker';
-import { ActiveHumanoidRagdoll } from './locomotion/activeRagdoll';
+import {
+  ActiveHumanoidRagdoll,
+  RAGDOLL_RECOVER_DURATION,
+  RagdollEngine,
+} from './ragdollEngine';
+import {
+  normalizeAngle,
+  PHYSICS_CONSTANTS,
+  PhysicsEngine,
+  shortestAngleDiff,
+} from './physicsEngine';
 import {
   AnimClipId,
   AnimClipSpec,
@@ -37,40 +47,28 @@ import {
 import { createSanAndreasWorld, WorldEnvironment } from './world';
 import { getPhysiqueModifiers } from './physique';
 
-const PLAYER_RADIUS = 0.26;
-const SUPPORT_RADIUS = 0.14;
-const STAND_HEIGHT = 1.8;
-const CROUCH_HEIGHT = 0.95;
-const STEP_UP_MAX_GROUNDED = 0.30;
-const STEP_DOWN_MAX_GROUNDED = 0.34;
-const STEP_UP_MAX_AIR = 0.02;
-const FALL_SAFE_SPEED = 10.5;
+const {
+  PLAYER_RADIUS,
+  SUPPORT_RADIUS,
+  STAND_HEIGHT,
+  CROUCH_HEIGHT,
+  STEP_UP_MAX_GROUNDED,
+  STEP_DOWN_MAX_GROUNDED,
+  STEP_UP_MAX_AIR,
+  FALL_SAFE_SPEED,
+  GRAVITY,
+  JUMP_FORCE_BASE,
+  MOVE_BLEND_RAMP_RATE,
+  PLAYER_SPRINT_THRESHOLD,
+} = PHYSICS_CONSTANTS;
 const MAX_STAMINA = 200.0;
 const JUMP_STAMINA_COST = 30.0;
 const LADDER_JUMP_STAMINA_COST = 36.0;
-const RAGDOLL_RECOVER_DURATION = 1.95;
-
-// Exact gta-reversed physics constants (CTimer::GetTimeStep() = dt * 50.0f)
-const GRAVITY = 20.0; // CPhysical::ApplyGravity: 0.008f * 50 * 50 = 20.0 m/s^2
-const TERMINAL_FALL_SPEED = -55.0;
-const JUMP_FORCE_BASE = (8.5 / 70.0) * 50.0; // CTaskSimpleJump::Launch: 8.5f / m_fMass(70) * 50 = 6.0714 m/s
-const MOVE_BLEND_RAMP_RATE = 0.07 * 50.0; // CTaskSimplePlayerOnFoot: CTimer::GetTimeStep() * 0.07f = 3.5 / sec
-const PLAYER_SPRINT_THRESHOLD = 5.0; // PLAYER_SPRINT_SET[SPRINT_GROUND]
 
 const _camTarget = new THREE.Vector3();
 const _camDesired = new THREE.Vector3();
 const _camRight = new THREE.Vector3();
 const _camForward = new THREE.Vector3();
-
-function normalizeAngle(a: number): number {
-  while (a > Math.PI) a -= Math.PI * 2;
-  while (a < -Math.PI) a += Math.PI * 2;
-  return a;
-}
-
-function shortestAngleDiff(from: number, to: number): number {
-  return normalizeAngle(to - from);
-}
 
 interface ClimbPlan {
   box: WorldBoxCollider;
@@ -101,6 +99,8 @@ export class SanAndreasController {
 
   private textures!: ProceduralTextureSet;
   private world!: WorldEnvironment;
+  private physics!: PhysicsEngine;
+  private ragdollEngine = new RagdollEngine();
   private playerRig!: PlayerRig;
   private animRuntime: AnimRuntimeState = createAnimRuntime();
 
@@ -154,21 +154,6 @@ export class SanAndreasController {
   private lastResolvedSpeed = 0;
   private wallSlamTimer = 0;
   private wallSlamSide: 1 | -1 = 1;
-  private readonly wallBlockOut = {
-    blockedHeadOn: false,
-    hasContact: false,
-    nx: 0,
-    nz: 0,
-    maxBoxY: 0,
-  };
-  private readonly wallCollisionHit = {
-    hit: false,
-    nx: 0,
-    nz: 0,
-    inwardSpeed: 0,
-    dirDot: 0,
-    maxBoxY: 0,
-  };
   private readonly doorReachPose: DoorReachInfo = {
     targetX: 0,
     targetY: 0,
@@ -192,20 +177,8 @@ export class SanAndreasController {
   private impactFxGeos: THREE.BufferGeometry[] = [];
   private impactFxMats: THREE.Material[] = [];
 
-  // Fall ragdoll state (driven by GTA-style 11-segment rigid-body ActiveHumanoidRagdoll)
+  // Fall ragdoll instance (driven by unified RagdollEngine)
   private playerRagdoll!: ActiveHumanoidRagdoll;
-  private ragdollActive = false;
-  private ragdollOnGround = false;
-  private ragdollAirTime = 0;
-  private ragdollRecoverTimer = 0;
-  private ragdollRecoverDuration = RAGDOLL_RECOVER_DURATION;
-  private ragdollImpactSpeed = 0;
-  private ragdollStartY = 0;
-  private ragdollDirX = 1;
-  private ragdollDirZ = 0;
-  private ragdollFallDamageApplied = false;
-  private ragdollPeakDownSpeed = 0;
-  private readonly ragdollPelvisTmp = new THREE.Vector3();
 
   // Watchtower ladder state
   private activeLadder: LadderVolume | null = null;
@@ -414,8 +387,9 @@ export class SanAndreasController {
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     this.textures = createProceduralTextures(maxAniso);
 
-    this.world = createSanAndreasWorld(this.textures);
+    this.world = createSanAndreasWorld(this.textures, this.ragdollEngine);
     this.scene.add(this.world.group);
+    this.physics = new PhysicsEngine(this.world);
 
     this.playerRig = createPlayerRig(this.textures);
     const initPhys = getPhysiqueModifiers(this.settings.muscle, this.settings.fat);
@@ -426,19 +400,19 @@ export class SanAndreasController {
     this.playerRig.joints.root.rotation.y = this.currentRotation;
     this.scene.add(this.playerRig.joints.root);
 
-    this.playerRagdoll = new ActiveHumanoidRagdoll(
+    this.playerRagdoll = this.ragdollEngine.createHumanoidRagdoll(
       this.playerRig.joints,
       this.pos.x,
       this.pos.z,
       this.currentRotation,
-      this.sampleSurfaceAtFoot,
+      this.physics.sampleSurfaceAtFoot,
       this.world.colliders,
       {
         startCalm: true,
         autoCalmWhenSettled: false,
         autoGetUp: true,
         syncRootToWorldZero: false,
-        baseGroundSampler: (x, z) => (this.world.getBaseSurfaceAt(x, z) === 'asphalt' ? 0.022 : 0.0),
+        baseGroundSampler: (x, z) => this.physics.getBaseFloorY(x, z),
       }
     );
 
@@ -759,22 +733,12 @@ export class SanAndreasController {
     this.camImpactVel = 0;
     this.impactFxTimer = 0;
     if (this.impactGroup) this.impactGroup.visible = false;
-    if (this.playerRagdoll) {
-      this.playerRagdoll.reset();
-      this.playerRagdoll.restoreProceduralRigFrame();
-    }
+    this.ragdollEngine.resetPlayerState(this.playerRagdoll);
     resetPlayerJointsToRest(this.playerRig.joints);
     this.playerRig.applyBodyStats(this.settings.muscle, this.settings.fat);
     this.playerRig.joints.root.position.copy(this.pos);
     this.playerRig.joints.root.rotation.set(0, this.currentRotation, 0);
     this.animRuntime = createAnimRuntime();
-    this.ragdollActive = false;
-    this.ragdollOnGround = false;
-    this.ragdollAirTime = 0;
-    this.ragdollRecoverTimer = 0;
-    this.ragdollImpactSpeed = 0;
-    this.ragdollFallDamageApplied = false;
-    this.ragdollPeakDownSpeed = 0;
     this.punchStaminaDelay = 0;
     this.activeLadder = null;
     this.ladderMountTimer = 0;
@@ -895,213 +859,21 @@ export class SanAndreasController {
     this.camPitch = 0.22;
   }
 
-  private circleOverlapsBox(x: number, z: number, r: number, box: WorldBoxCollider): boolean {
-    const cx = THREE.MathUtils.clamp(x, box.minX, box.maxX);
-    const cz = THREE.MathUtils.clamp(z, box.minZ, box.maxZ);
-    const dx = x - cx;
-    const dz = z - cz;
-    return dx * dx + dz * dz <= r * r;
-  }
-
   private getFloorHeightUnderPlayer(
     x: number,
     z: number,
     currentY: number,
     stepAllowance = this.grounded ? STEP_UP_MAX_GROUNDED : STEP_UP_MAX_AIR
   ): { y: number; surface: SurfaceType } {
-    let maxFloor = 0.0;
-    let surface: SurfaceType = this.world.getBaseSurfaceAt(x, z);
-    if (surface === 'asphalt') maxFloor = 0.022;
-
-    for (const box of this.world.colliders) {
-      if (this.circleOverlapsBox(x, z, SUPPORT_RADIUS, box)) {
-        if (box.maxY <= currentY + stepAllowance + 0.02 && box.maxY > maxFloor) {
-          maxFloor = box.maxY;
-          surface = box.surface;
-        }
-      }
-    }
-    return { y: maxFloor, surface };
+    return this.physics.getFloorHeightUnder(x, z, currentY, stepAllowance);
   }
 
   private sampleSurfaceAtFoot = (x: number, z: number, refY: number): number => {
-    let maxFloor = this.world.getBaseSurfaceAt(x, z) === 'asphalt' ? 0.022 : 0.0;
-    for (const box of this.world.colliders) {
-      if (x >= box.minX && x <= box.maxX && z >= box.minZ && z <= box.maxZ) {
-        // Reject vertical walls/crates rising above stair step height (0.36m covers both 0.14m and 0.28m stairs)
-        if (box.maxY <= refY + 0.36 && box.maxY > maxFloor) {
-          maxFloor = box.maxY;
-        }
-      }
-    }
-    return maxFloor;
+    return this.physics.sampleSurfaceAtFoot(x, z, refY);
   };
 
   private hasOverheadClearance(x: number, y: number, z: number, targetHeight: number): boolean {
-    const r = PLAYER_RADIUS * 0.86;
-    for (const box of this.world.colliders) {
-      if (this.circleOverlapsBox(x, z, r, box)) {
-        if (box.minY >= y + 0.32 && box.minY < y + targetHeight) {
-          return false;
-        }
-      }
-    }
-    return true;
-  }
-
-  private resolveCeilingCollisions(height: number): void {
-    if (this.vel.y <= 0) return;
-    const r = PLAYER_RADIUS * 0.86;
-    for (const box of this.world.colliders) {
-      if (this.circleOverlapsBox(this.pos.x, this.pos.z, r, box)) {
-        if (box.minY >= this.pos.y + 0.32 && this.pos.y + height > box.minY && this.pos.y < box.minY) {
-          this.pos.y = box.minY - height;
-          this.vel.y = 0;
-        }
-      }
-    }
-  }
-
-  private resolveHorizontalCollisions(
-    height: number,
-    stepAllowance = this.grounded ? STEP_UP_MAX_GROUNDED : STEP_UP_MAX_AIR,
-    bounceFactor = 0,
-    prevX = this.pos.x,
-    prevZ = this.pos.z
-  ): void {
-    const rSq = PLAYER_RADIUS * PLAYER_RADIUS;
-
-    for (let pass = 0; pass < 3; pass++) {
-      for (const box of this.world.colliders) {
-        if (box.maxY <= this.pos.y + stepAllowance || box.minY >= this.pos.y + height) {
-          continue;
-        }
-
-        const closestX = THREE.MathUtils.clamp(this.pos.x, box.minX, box.maxX);
-        const closestZ = THREE.MathUtils.clamp(this.pos.z, box.minZ, box.maxZ);
-        const dx = this.pos.x - closestX;
-        const dz = this.pos.z - closestZ;
-        const distSq = dx * dx + dz * dz;
-
-        if (distSq < rSq) {
-          if (distSq > 1e-6) {
-            const dist = Math.sqrt(distSq);
-            const overlap = PLAYER_RADIUS - dist;
-            const nx = dx / dist;
-            const nz = dz / dist;
-            this.pos.x += nx * overlap;
-            this.pos.z += nz * overlap;
-
-            const dot = this.vel.x * nx + this.vel.z * nz;
-            if (dot < 0) {
-              const vLen = Math.hypot(this.vel.x, this.vel.z);
-              const dirDot = vLen > 1e-4 ? dot / vLen : -1;
-              if (-dot > this.wallCollisionHit.inwardSpeed && box.maxY > this.pos.y + 0.55) {
-                this.wallCollisionHit.hit = true;
-                this.wallCollisionHit.nx = nx;
-                this.wallCollisionHit.nz = nz;
-                this.wallCollisionHit.inwardSpeed = -dot;
-                this.wallCollisionHit.dirDot = dirDot;
-                this.wallCollisionHit.maxBoxY = box.maxY;
-              }
-              this.vel.x -= (1 + bounceFactor) * dot * nx;
-              this.vel.z -= (1 + bounceFactor) * dot * nz;
-            }
-          } else {
-            // Center entered collider: always push back toward pre-step approach side, never through thin walls/railings
-            const penLeft = Math.abs(prevX - box.minX);
-            const penRight = Math.abs(box.maxX - prevX);
-            const penFront = Math.abs(prevZ - box.minZ);
-            const penBack = Math.abs(box.maxZ - prevZ);
-            const minPen = Math.min(penLeft, penRight, penFront, penBack);
-            let nx = 0;
-            let nz = 0;
-            if (minPen === penLeft) {
-              nx = -1;
-              this.pos.x = box.minX - PLAYER_RADIUS;
-              if (this.vel.x > 0) this.vel.x *= -bounceFactor;
-            } else if (minPen === penRight) {
-              nx = 1;
-              this.pos.x = box.maxX + PLAYER_RADIUS;
-              if (this.vel.x < 0) this.vel.x *= -bounceFactor;
-            } else if (minPen === penFront) {
-              nz = -1;
-              this.pos.z = box.minZ - PLAYER_RADIUS;
-              if (this.vel.z > 0) this.vel.z *= -bounceFactor;
-            } else {
-              nz = 1;
-              this.pos.z = box.maxZ + PLAYER_RADIUS;
-              if (this.vel.z < 0) this.vel.z *= -bounceFactor;
-            }
-            const dot = this.vel.x * nx + this.vel.z * nz;
-            if (dot < 0 && -dot > this.wallCollisionHit.inwardSpeed && box.maxY > this.pos.y + 0.55) {
-              const vLen = Math.hypot(this.vel.x, this.vel.z);
-              this.wallCollisionHit.hit = true;
-              this.wallCollisionHit.nx = nx;
-              this.wallCollisionHit.nz = nz;
-              this.wallCollisionHit.inwardSpeed = -dot;
-              this.wallCollisionHit.dirDot = vLen > 1e-4 ? dot / vLen : -1;
-              this.wallCollisionHit.maxBoxY = box.maxY;
-            }
-          }
-        }
-      }
-    }
-  }
-
-  private stepDoors(dt: number): void {
-    for (const door of this.world.doors) {
-      const kSpring = 4.6;
-      const cDamp = 3.1;
-      const angAcc = -kSpring * door.angle - cDamp * door.angularVel;
-      door.angularVel += angAcc * dt;
-      door.angle += door.angularVel * dt;
-      if (door.angle < door.minAngle) {
-        door.angle = door.minAngle;
-        if (door.angularVel < 0) {
-          const bounce = Math.abs(door.angularVel) > 5.0 ? -0.32 : -0.15;
-          door.angularVel *= bounce;
-        }
-      } else if (door.angle > door.maxAngle) {
-        door.angle = door.maxAngle;
-        if (door.angularVel > 0) {
-          const bounce = Math.abs(door.angularVel) > 5.0 ? -0.32 : -0.15;
-          door.angularVel *= bounce;
-        }
-      }
-      if (Math.abs(door.angle) < 0.0015 && Math.abs(door.angularVel) < 0.01) {
-        door.angle = 0;
-        door.angularVel = 0;
-      }
-      door.pivot.rotation.y = door.angle;
-    }
-  }
-
-  private stepDummies(dt: number): void {
-    for (const dummy of this.world.dummies) {
-      if (dummy.stepArticulation) {
-        dummy.stepArticulation(dt);
-        continue;
-      }
-      const kSpring = 88.0;
-      const cDamp = 9.2;
-      dummy.tiltVelX += (-kSpring * dummy.tiltX - cDamp * dummy.tiltVelX) * dt;
-      dummy.tiltVelZ += (-kSpring * dummy.tiltZ - cDamp * dummy.tiltVelZ) * dt;
-      dummy.tiltX = THREE.MathUtils.clamp(dummy.tiltX + dummy.tiltVelX * dt, -0.45, 0.45);
-      dummy.tiltZ = THREE.MathUtils.clamp(dummy.tiltZ + dummy.tiltVelZ * dt, -0.45, 0.45);
-      if (
-        Math.abs(dummy.tiltX) < 0.0005 &&
-        Math.abs(dummy.tiltZ) < 0.0005 &&
-        Math.abs(dummy.tiltVelX) < 0.002 &&
-        Math.abs(dummy.tiltVelZ) < 0.002
-      ) {
-        dummy.tiltX = 0;
-        dummy.tiltZ = 0;
-        dummy.tiltVelX = 0;
-        dummy.tiltVelZ = 0;
-      }
-      dummy.bodyPivot.rotation.set(dummy.tiltZ, 0, -dummy.tiltX);
-    }
+    return this.physics.hasOverheadClearance(x, y, z, targetHeight);
   }
 
   private canEnterCombatMode(): boolean {
@@ -1110,7 +882,7 @@ export class SanAndreasController {
       !this.jumpLaunchPending &&
       !this.activeLadder &&
       this.climbTimer <= 0 &&
-      !this.ragdollActive &&
+      !this.ragdollEngine.playerState.active &&
       this.wallSlamTimer <= 0 &&
       this.landHardTimer <= 0 &&
       this.doorBargeTimer <= 0 &&
@@ -1780,289 +1552,11 @@ export class SanAndreasController {
     }
   }
 
-  private resolveDummyCollisions(height: number): void {
-    for (const dummy of this.world.dummies) {
-      if (dummy.health <= 0) continue;
-      if (this.pos.y + height <= dummy.baseY || this.pos.y >= dummy.baseY + dummy.height) {
-        continue;
-      }
-      const dx = this.pos.x - dummy.x;
-      const dz = this.pos.z - dummy.z;
-      const dist = Math.hypot(dx, dz);
-      const minDist = PLAYER_RADIUS + dummy.radius;
-      if (dist < minDist) {
-        const nx = dist > 1e-5 ? dx / dist : Math.sin(this.currentRotation);
-        const nz = dist > 1e-5 ? dz / dist : Math.cos(this.currentRotation);
-        const pen = minDist - dist;
-        this.pos.x += nx * pen;
-        this.pos.z += nz * pen;
-
-        const dot = this.vel.x * nx + this.vel.z * nz;
-        if (dot < 0) {
-          const bump = Math.min(2.8, -dot * 0.48);
-          if (dummy.applyHitImpulse) {
-            dummy.applyHitImpulse(-nx * bump, -nz * bump, bump * 0.65, false, 0, undefined);
-          } else {
-            dummy.tiltVelX += -nx * bump;
-            dummy.tiltVelZ += -nz * bump;
-          }
-          this.vel.x -= dot * nx;
-          this.vel.z -= dot * nz;
-        }
-      }
-    }
-  }
-
-  private resolveDoorCollisions(
-    height: number,
-    allowPush = true,
-    allowHandPush = false,
-    allowBarge = false
-  ): void {
-    const fwdX = Math.sin(this.currentRotation);
-    const fwdZ = Math.cos(this.currentRotation);
-    const canInteract =
-      allowPush &&
-      allowHandPush &&
-      this.grounded &&
-      !this.activeLadder &&
-      this.climbTimer <= 0 &&
-      !this.ragdollActive &&
-      this.wallSlamTimer <= 0;
-    const canBarge =
-      canInteract &&
-      allowBarge &&
-      !this.crouching &&
-      this.doorBargeCooldown <= 0;
-    const canHandPush =
-      canInteract &&
-      !allowBarge &&
-      this.doorBargeCooldown <= 0;
-
-    for (const door of this.world.doors) {
-      if (this.pos.y + height <= door.baseY || this.pos.y >= door.baseY + door.height) {
-        continue;
-      }
-
-      let c = Math.cos(door.angle);
-      let s = Math.sin(door.angle);
-      let leafX = door.closedDirX * c + door.closedDirZ * s;
-      let leafZ = -door.closedDirX * s + door.closedDirZ * c;
-      let normX = leafZ;
-      let normZ = -leafX;
-
-      let relX = this.pos.x - door.hingeX;
-      let relZ = this.pos.z - door.hingeZ;
-      let proj = relX * leafX + relZ * leafZ;
-
-      // 0. High-speed shoulder barge when sprintMeter > 5.0
-      if (canBarge && proj >= 0.12 && proj <= door.width + 0.08) {
-        const perp = relX * normX + relZ * normZ;
-        const sideSign = perp >= 0 ? 1 : -1;
-        const absPerp = Math.abs(perp);
-        const bargeMinDist = PLAYER_RADIUS + door.thickness * 0.5 + 0.09;
-        const faceDot = -(fwdX * normX * sideSign + fwdZ * normZ * sideSign);
-        const inwardSpeed = -(this.vel.x * normX * sideSign + this.vel.z * normZ * sideSign);
-        const pushAlongNorm = -sideSign;
-        const rContact = THREE.MathUtils.clamp(proj, 0.26, door.width - 0.06);
-        const doorAwaySpeed = door.angularVel * pushAlongNorm * rContact;
-        const hasRoomToSwing =
-          pushAlongNorm > 0
-            ? door.angle < door.maxAngle - 0.08
-            : door.angle > door.minAngle + 0.08;
-
-        if (
-          faceDot > 0.20 &&
-          absPerp < bargeMinDist &&
-          inwardSpeed >= 2.2 &&
-          hasRoomToSwing &&
-          inwardSpeed > doorAwaySpeed + 0.8
-        ) {
-          const bargeStrength = THREE.MathUtils.clamp(
-            (inwardSpeed - 2.2) / 3.6 + Math.max(0, this.sprintMeter - PLAYER_SPRINT_THRESHOLD) * 0.08,
-            0.72,
-            1.38
-          );
-          const leverage = Math.max(0.38, rContact);
-          const pen = Math.max(0.04, bargeMinDist - absPerp);
-          const swingStep = (pushAlongNorm * pen * 1.45) / leverage;
-          door.angle = THREE.MathUtils.clamp(door.angle + swingStep, door.minAngle, door.maxAngle);
-          door.pivot.rotation.y = door.angle;
-
-          const bargeAngVel =
-            (pushAlongNorm * Math.max(inwardSpeed * 2.4, 9.5) * (0.85 + bargeStrength * 0.25)) /
-            leverage;
-          if (pushAlongNorm > 0) {
-            door.angularVel = Math.max(door.angularVel, bargeAngVel);
-          } else {
-            door.angularVel = Math.min(door.angularVel, bargeAngVel);
-          }
-
-          const slowAmount = inwardSpeed * 0.58;
-          this.vel.x += normX * sideSign * slowAmount;
-          this.vel.z += normZ * sideSign * slowAmount;
-          this.sprintMeter = Math.max(0, this.sprintMeter - 4.2);
-
-          const leftX = Math.cos(this.currentRotation);
-          const leftZ = -Math.sin(this.currentRotation);
-          const contactX = door.hingeX + leafX * rContact + normX * sideSign * (door.thickness * 0.5);
-          const contactZ = door.hingeZ + leafZ * rContact + normZ * sideSign * (door.thickness * 0.5);
-          const lat = (contactX - this.pos.x) * leftX + (contactZ - this.pos.z) * leftZ;
-
-          this.doorBargeSide = lat > 0.04 ? 1 : -1;
-          this.doorBargeStrength = bargeStrength;
-          this.doorBargeTimer = this.doorBargeDuration;
-          this.doorBargeCooldown = 0.45;
-          this.camImpactVel -= 3.2 + bargeStrength * 2.1;
-          this.spawnFloorImpact(contactX, this.pos.y + 1.08, contactZ, bargeStrength * 1.1);
-
-          c = Math.cos(door.angle);
-          s = Math.sin(door.angle);
-          leafX = door.closedDirX * c + door.closedDirZ * s;
-          leafZ = -door.closedDirX * s + door.closedDirZ * c;
-          normX = leafZ;
-          normZ = -leafX;
-          relX = this.pos.x - door.hingeX;
-          relZ = this.pos.z - door.hingeZ;
-          proj = relX * leafX + relZ * leafZ;
-        }
-      }
-
-      // 1. Hand-first door push at arm's reach ahead of the torso
-      if (canHandPush && proj >= 0.14 && proj <= door.width + 0.08) {
-        const perp = relX * normX + relZ * normZ;
-        const sideSign = perp >= 0 ? 1 : -1;
-        const absPerp = Math.abs(perp);
-        const handMinDist = (this.crouching ? 0.46 : 0.52) + door.thickness * 0.5;
-        const faceDot = -(fwdX * normX * sideSign + fwdZ * normZ * sideSign);
-
-        if (faceDot > 0.25 && absPerp < handMinDist && absPerp > 0.08) {
-          const pen = Math.min(handMinDist - absPerp, 0.09);
-          const pushAlongNorm = -sideSign;
-          const rHand = THREE.MathUtils.clamp(
-            proj * 0.55 + door.width * 0.72 * 0.45,
-            0.34,
-            door.width - 0.10
-          );
-          const leverage = Math.max(0.32, rHand);
-          const prevAngle = door.angle;
-          const swingStep = (pushAlongNorm * pen * 0.96) / leverage;
-          const nextAngle = THREE.MathUtils.clamp(
-            prevAngle + swingStep,
-            door.minAngle,
-            door.maxAngle
-          );
-          const actualStep = nextAngle - prevAngle;
-          door.angle = nextAngle;
-          door.pivot.rotation.y = door.angle;
-
-          const inwardSpeed = -(this.vel.x * normX * sideSign + this.vel.z * normZ * sideSign);
-          if (inwardSpeed > 0) {
-            const targetAngVel = (pushAlongNorm * inwardSpeed * 1.18) / leverage;
-            if (pushAlongNorm > 0) {
-              door.angularVel = Math.max(door.angularVel, targetAngVel);
-            } else {
-              door.angularVel = Math.min(door.angularVel, targetAngVel);
-            }
-            if (Math.abs(actualStep) > 1e-5) {
-              this.vel.x += normX * sideSign * inwardSpeed * 0.04;
-              this.vel.z += normZ * sideSign * inwardSpeed * 0.04;
-            }
-          }
-
-          c = Math.cos(door.angle);
-          s = Math.sin(door.angle);
-          leafX = door.closedDirX * c + door.closedDirZ * s;
-          leafZ = -door.closedDirX * s + door.closedDirZ * c;
-          normX = leafZ;
-          normZ = -leafX;
-          relX = this.pos.x - door.hingeX;
-          relZ = this.pos.z - door.hingeZ;
-          proj = relX * leafX + relZ * leafZ;
-        }
-      }
-
-      // 2. Body capsule collision fallback (side/back bumps, ragdoll, or door at hinge stop)
-      const minDist = PLAYER_RADIUS + door.thickness * 0.5;
-      const r = THREE.MathUtils.clamp(proj, 0, door.width);
-      const closestX = door.hingeX + leafX * r;
-      const closestZ = door.hingeZ + leafZ * r;
-      const dx = this.pos.x - closestX;
-      const dz = this.pos.z - closestZ;
-      const dist = Math.hypot(dx, dz);
-
-      if (dist < minDist) {
-        const sideSign = relX * normX + relZ * normZ >= 0 ? 1 : -1;
-        const nx = dist > 1e-5 ? dx / dist : normX * sideSign;
-        const nz = dist > 1e-5 ? dz / dist : normZ * sideSign;
-        const pen = minDist - dist;
-
-        const pushAlongNorm = -(nx * normX + nz * normZ);
-        const leverage = Math.max(0.28, r);
-        if (allowPush && r > 0.12 && Math.abs(pushAlongNorm) > 0.2) {
-          const prevAngle = door.angle;
-          const swingStep = (pushAlongNorm * pen * 1.15) / leverage;
-          const nextAngle = THREE.MathUtils.clamp(
-            prevAngle + swingStep,
-            door.minAngle,
-            door.maxAngle
-          );
-          const actualStep = nextAngle - prevAngle;
-          door.angle = nextAngle;
-          door.pivot.rotation.y = door.angle;
-
-          const inwardSpeed = -(this.vel.x * nx + this.vel.z * nz);
-          if (inwardSpeed > 0) {
-            const targetAngVel = (pushAlongNorm * inwardSpeed * 1.18) / leverage;
-            if (pushAlongNorm > 0) {
-              door.angularVel = Math.max(door.angularVel, targetAngVel);
-            } else {
-              door.angularVel = Math.min(door.angularVel, targetAngVel);
-            }
-            const resist = Math.abs(actualStep) > 1e-5 ? 0.12 : 1.0;
-            this.vel.x += nx * inwardSpeed * resist;
-            this.vel.z += nz * inwardSpeed * resist;
-          }
-        }
-
-        const c2 = Math.cos(door.angle);
-        const s2 = Math.sin(door.angle);
-        const leafX2 = door.closedDirX * c2 + door.closedDirZ * s2;
-        const leafZ2 = -door.closedDirX * s2 + door.closedDirZ * c2;
-        const normX2 = leafZ2;
-        const normZ2 = -leafX2;
-        const relX2 = this.pos.x - door.hingeX;
-        const relZ2 = this.pos.z - door.hingeZ;
-        const r2 = THREE.MathUtils.clamp(relX2 * leafX2 + relZ2 * leafZ2, 0, door.width);
-        const cx2 = door.hingeX + leafX2 * r2;
-        const cz2 = door.hingeZ + leafZ2 * r2;
-        const dx2 = this.pos.x - cx2;
-        const dz2 = this.pos.z - cz2;
-        const dist2 = Math.hypot(dx2, dz2);
-
-        if (dist2 < minDist) {
-          const sideSign2 = relX2 * normX2 + relZ2 * normZ2 >= 0 ? 1 : -1;
-          const nx2 = dist2 > 1e-5 ? dx2 / dist2 : normX2 * sideSign2;
-          const nz2 = dist2 > 1e-5 ? dz2 / dist2 : normZ2 * sideSign2;
-          const remPen = minDist - dist2;
-          this.pos.x += nx2 * remPen;
-          this.pos.z += nz2 * remPen;
-
-          const dot2 = this.vel.x * nx2 + this.vel.z * nz2;
-          if (dot2 < 0) {
-            this.vel.x -= dot2 * nx2;
-            this.vel.z -= dot2 * nz2;
-          }
-        }
-      }
-    }
-  }
-
   private computeDoorReachPose(): DoorReachInfo | null {
     if (
       this.climbTimer > 0 ||
       this.activeLadder ||
-      this.ragdollActive ||
+      this.ragdollEngine.playerState.active ||
       this.wallSlamTimer > 0 ||
       this.doorBargeTimer > 0 ||
       this.doorBargeCooldown > 0 ||
@@ -2157,75 +1651,6 @@ export class SanAndreasController {
     return this.doorReachPose;
   }
 
-  private getWallBlockInfo(
-    dirX: number,
-    dirZ: number,
-    height: number,
-    stepAllowance: number
-  ): { blockedHeadOn: boolean; hasContact: boolean; nx: number; nz: number; maxBoxY: number } {
-    const probeDist = 0.045;
-    const probeX = this.pos.x + dirX * probeDist;
-    const probeZ = this.pos.z + dirZ * probeDist;
-    const checkRadius = PLAYER_RADIUS + 0.015;
-    const checkRadiusSq = checkRadius * checkRadius;
-
-    let minDot = 1;
-    let bestNx = 0;
-    let bestNz = 0;
-    let bestMaxY = 0;
-    let hasContact = false;
-
-    for (const box of this.world.colliders) {
-      if (box.maxY <= this.pos.y + stepAllowance || box.minY >= this.pos.y + height) {
-        continue;
-      }
-
-      const closestX = THREE.MathUtils.clamp(probeX, box.minX, box.maxX);
-      const closestZ = THREE.MathUtils.clamp(probeZ, box.minZ, box.maxZ);
-      const dx = probeX - closestX;
-      const dz = probeZ - closestZ;
-      const distSq = dx * dx + dz * dz;
-
-      if (distSq < checkRadiusSq) {
-        let nx = 0;
-        let nz = 0;
-        if (distSq > 1e-8) {
-          const dist = Math.sqrt(distSq);
-          nx = dx / dist;
-          nz = dz / dist;
-        } else {
-          const penLeft = Math.abs(this.pos.x - box.minX);
-          const penRight = Math.abs(box.maxX - this.pos.x);
-          const penFront = Math.abs(this.pos.z - box.minZ);
-          const penBack = Math.abs(box.maxZ - this.pos.z);
-          const minPen = Math.min(penLeft, penRight, penFront, penBack);
-          if (minPen === penLeft) nx = -1;
-          else if (minPen === penRight) nx = 1;
-          else if (minPen === penFront) nz = -1;
-          else nz = 1;
-        }
-
-        const dot = dirX * nx + dirZ * nz;
-        if (dot < -0.15) {
-          hasContact = true;
-          if (dot < minDot) {
-            minDot = dot;
-            bestNx = nx;
-            bestNz = nz;
-            bestMaxY = box.maxY;
-          }
-        }
-      }
-    }
-
-    this.wallBlockOut.blockedHeadOn = hasContact && minDot < -0.78;
-    this.wallBlockOut.hasContact = hasContact;
-    this.wallBlockOut.nx = bestNx;
-    this.wallBlockOut.nz = bestNz;
-    this.wallBlockOut.maxBoxY = bestMaxY;
-    return this.wallBlockOut;
-  }
-
   private getStaminaClimbSpeedFactor(): number {
     if (this.settings.infiniteStamina || this.stamina >= 100) {
       return 1.0;
@@ -2276,53 +1701,6 @@ export class SanAndreasController {
     this.state = 'WALL_SLAM';
   }
 
-  private isJumpBlockedAhead(): boolean {
-    const fwdX = Math.sin(this.currentRotation);
-    const fwdZ = Math.cos(this.currentRotation);
-    const px = this.pos.x + fwdX * 0.42;
-    const pz = this.pos.z + fwdZ * 0.42;
-    const py = this.pos.y + 1.05;
-
-    for (const box of this.world.colliders) {
-      if (
-        px >= box.minX - 0.18 &&
-        px <= box.maxX + 0.18 &&
-        pz >= box.minZ - 0.18 &&
-        pz <= box.maxZ + 0.18 &&
-        py >= box.minY &&
-        py <= box.maxY
-      ) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  private isClimbPathBlocked(targetBox: WorldBoxCollider, targetX: number, targetZ: number): boolean {
-    const steps = 6;
-    for (let i = 1; i < steps; i++) {
-      const t = i / steps;
-      const sx = this.pos.x + (targetX - this.pos.x) * t;
-      const sz = this.pos.z + (targetZ - this.pos.z) * t;
-      for (const other of this.world.colliders) {
-        if (other === targetBox) continue;
-        // A taller wall between the player and the target ledge blocks climbing through it.
-        if (
-          other.maxY > targetBox.maxY + 0.05 &&
-          other.maxY > this.pos.y + 0.35 &&
-          other.minY < targetBox.maxY + 0.5 &&
-          sx >= other.minX - 0.05 &&
-          sx <= other.maxX + 0.05 &&
-          sz >= other.minZ - 0.05 &&
-          sz <= other.maxZ + 0.05
-        ) {
-          return true;
-        }
-      }
-    }
-    return false;
-  }
-
   private tryFindClimbableLedge(fromAir: boolean): ClimbPlan | null {
     const fwdX = Math.sin(this.currentRotation);
     const fwdZ = Math.cos(this.currentRotation);
@@ -2354,7 +1732,7 @@ export class SanAndreasController {
         if (relTop >= minRel && relTop <= maxRel && box.maxY > bestTop) {
           if (
             this.hasOverheadClearance(probeX, box.maxY, probeZ, STAND_HEIGHT) &&
-            !this.isClimbPathBlocked(box, probeX, probeZ)
+            !this.physics.isClimbPathBlocked(this.pos, box, probeX, probeZ)
           ) {
             best = box;
             bestTop = box.maxY;
@@ -2643,32 +2021,18 @@ export class SanAndreasController {
     fallVelZ = this.vel.z,
     damageAlreadyApplied = false
   ): void {
-    const len = Math.hypot(dirX, dirZ);
-    const nx = len > 1e-4 ? dirX / len : Math.sin(this.currentRotation);
-    const nz = len > 1e-4 ? dirZ / len : Math.cos(this.currentRotation);
-
-    this.ragdollDirX = nx;
-    this.ragdollDirZ = nz;
-    this.ragdollActive = true;
-    this.ragdollOnGround = false;
-    this.ragdollAirTime = 0.35;
-    this.ragdollRecoverTimer = 0;
-    this.ragdollRecoverDuration = RAGDOLL_RECOVER_DURATION;
-    this.ragdollImpactSpeed = 0;
-    this.ragdollStartY = this.pos.y;
-    this.ragdollFallDamageApplied = damageAlreadyApplied;
-    this.ragdollPeakDownSpeed = Math.max(0, -fallVelY);
-
-    this.playerRig.joints.root.position.set(this.pos.x, this.pos.y, this.pos.z);
-    this.playerRig.joints.root.rotation.y = this.currentRotation;
-    this.playerRagdoll.enterLimpFromLiveRig(
+    this.ragdollEngine.startPlayerFall(
+      this.playerRagdoll,
+      this.playerRig.joints,
+      this.pos,
+      this.currentRotation,
+      dirX,
+      dirZ,
       fallVelX,
       fallVelY,
       fallVelZ,
-      nx,
-      nz,
-      this.currentRotation,
-      !this.wasted
+      this.wasted,
+      damageAlreadyApplied
     );
 
     this.grounded = false;
@@ -2764,7 +2128,7 @@ export class SanAndreasController {
       this.ladderCooldownTimer > 0 ||
       this.grounded ||
       this.wasted ||
-      this.ragdollActive ||
+      this.ragdollEngine.playerState.active ||
       this.climbTimer > 0 ||
       this.activeLadder
     ) {
@@ -2905,7 +2269,7 @@ export class SanAndreasController {
       }
     }
 
-    const blocked = this.isJumpBlockedAhead();
+    const blocked = this.physics.isJumpBlockedAhead(this.pos, this.currentRotation);
     this.vel.y = JUMP_FORCE_BASE * statModifier;
     this.grounded = false;
     this.jumpedIntoAir = true;
@@ -2969,102 +2333,71 @@ export class SanAndreasController {
       this.punchStaminaDelay = Math.max(0, this.punchStaminaDelay - dt);
     }
 
-    this.stepDoors(dt);
-    this.stepDummies(dt);
+    this.physics.stepWorld(dt);
 
     // 0. Heavy GTA-Style 11-Segment Articulated Rigid-Body Ragdoll & Floor Get-Up
-    if (this.ragdollActive) {
+    if (this.ragdollEngine.playerState.active) {
       this.cancelCombatState();
-      this.playerRagdoll.allowAutoGetUp = !this.wasted;
-
-      for (const dummy of this.world.dummies) {
-        if (dummy.health <= 0) continue;
-        this.playerRagdoll.resolveCylinderObstacle(
-          dummy.x,
-          dummy.z,
-          dummy.radius,
-          dummy.baseY,
-          dummy.baseY + dummy.height
-        );
-      }
-
-      this.playerRagdoll.step(dt);
-      this.playerRagdoll.getPelvisPosition(this.ragdollPelvisTmp);
-      this.playerRagdoll.getCenterOfMassVelocity(this.vel);
-      this.ragdollPeakDownSpeed = Math.max(this.ragdollPeakDownSpeed, -this.vel.y);
-
-      const ragFloor = this.getFloorHeightUnderPlayer(
-        this.ragdollPelvisTmp.x,
-        this.ragdollPelvisTmp.z,
-        this.ragdollPelvisTmp.y,
-        STEP_UP_MAX_AIR
+      const ragRef = {
+        currentRotation: this.currentRotation,
+        surface: this.currentSurface,
+        grounded: this.grounded,
+        wastedTimer: this.wastedTimer,
+      };
+      const ragResult = this.ragdollEngine.stepPlayerFall(
+        this.playerRagdoll,
+        dt,
+        this.pos,
+        this.vel,
+        ragRef,
+        this.world.dummies,
+        this.wasted,
+        {
+          getFloorHeightUnder: (x, z, y) =>
+            this.physics.getFloorHeightUnder(x, z, y, STEP_UP_MAX_AIR),
+          onFallDamage: (impactSpeed, surface) => {
+            this.applyFallDamage(impactSpeed, surface);
+          },
+          onFloorImpact: (x, floorY, z, slapScale) => {
+            this.spawnFloorImpact(x, floorY, z, slapScale);
+            this.camImpactVel -= slapScale * 3.2;
+          },
+          onWastedTimeout: () => {
+            this.resetPlayer();
+          },
+          onRecovered: (pelvisX, floorY, pelvisZ, recoveredYaw) => {
+            this.currentRotation = recoveredYaw;
+            resetPlayerJointsToRest(this.playerRig.joints);
+            this.playerRig.applyBodyStats(this.settings.muscle, this.settings.fat);
+            this.pos.set(pelvisX, floorY, pelvisZ);
+            this.vel.set(0, 0, 0);
+            this.grounded = true;
+            this.moveBlendRatio = 0;
+            if (!this.hasOverheadClearance(this.pos.x, this.pos.y, this.pos.z, STAND_HEIGHT)) {
+              this.crouching = true;
+              this.crouchWanted = true;
+            }
+            const nextState = this.crouching ? 'CROUCH_IDLE' : 'IDLE';
+            this.state = nextState;
+            this.playerRig.joints.root.position.copy(this.pos);
+            this.playerRig.joints.root.rotation.set(0, this.currentRotation, 0);
+            this.animRuntime = createAnimRuntime();
+            this.animRuntime.lastState = nextState;
+          },
+        }
       );
-      this.currentSurface = ragFloor.surface;
-      const pelClearance = this.ragdollPelvisTmp.y - ragFloor.y;
-      const peakSlap = this.playerRagdoll.consumeImpactPeakSpeed();
-      if (peakSlap > 4.2) {
-        if (!this.ragdollFallDamageApplied) {
-          this.applyFallDamage(Math.max(peakSlap, this.ragdollPeakDownSpeed), ragFloor.surface);
-          this.ragdollFallDamageApplied = true;
-        }
-        if (!this.ragdollOnGround) {
-          const slapScale = THREE.MathUtils.clamp((peakSlap - 2.0) / 7.5, 0.55, 1.3);
-          this.spawnFloorImpact(this.ragdollPelvisTmp.x, ragFloor.y, this.ragdollPelvisTmp.z, slapScale);
-          this.camImpactVel -= slapScale * 3.2;
-        }
+
+      if (ragResult === 'WASTED_RESET') {
+        return;
       }
-
-      this.ragdollOnGround =
-        this.playerRagdoll.mode === 'GET_UP' ||
-        (this.playerRagdoll.mode === 'LIMP' && pelClearance < 0.48);
-      this.grounded = this.ragdollOnGround;
-
-      // Track pelvis smoothly without jarring camera height snaps
-      const targetAnchorY = Math.max(
-        ragFloor.y,
-        this.ragdollPelvisTmp.y - (this.playerRagdoll.mode === 'GET_UP' ? 0.88 : 0.28)
-      );
-      this.pos.x = this.ragdollPelvisTmp.x;
-      this.pos.z = this.ragdollPelvisTmp.z;
-      this.pos.y = THREE.MathUtils.damp(this.pos.y, targetAnchorY, 14, dt);
-
-      if (this.playerRagdoll.mode === 'GET_UP') {
-        const yawDiff = shortestAngleDiff(this.currentRotation, this.playerRagdoll.getCurrentYaw());
-        this.currentRotation = normalizeAngle(this.currentRotation + yawDiff * Math.min(1, 10 * dt));
-      }
-
-      if (!this.ragdollOnGround) {
-        this.ragdollAirTime += dt;
-      } else if (this.wasted) {
-        this.wastedTimer -= dt;
-        if (this.wastedTimer <= 0) {
-          this.resetPlayer();
-          return;
-        }
-      } else if (this.playerRagdoll.hasFinishedRecovery()) {
-        this.ragdollActive = false;
-        this.ragdollOnGround = false;
-        this.currentRotation = normalizeAngle(this.playerRagdoll.getCurrentYaw());
-        this.playerRagdoll.restoreProceduralRigFrame();
-        resetPlayerJointsToRest(this.playerRig.joints);
-        this.playerRig.applyBodyStats(this.settings.muscle, this.settings.fat);
-        this.pos.set(this.ragdollPelvisTmp.x, ragFloor.y, this.ragdollPelvisTmp.z);
-        this.vel.set(0, 0, 0);
-        this.grounded = true;
-        this.moveBlendRatio = 0;
-        if (!this.hasOverheadClearance(this.pos.x, this.pos.y, this.pos.z, STAND_HEIGHT)) {
-          this.crouching = true;
-          this.crouchWanted = true;
-        }
-        const nextState = this.crouching ? 'CROUCH_IDLE' : 'IDLE';
-        this.state = nextState;
-        this.playerRig.joints.root.position.copy(this.pos);
-        this.playerRig.joints.root.rotation.set(0, this.currentRotation, 0);
-        this.animRuntime = createAnimRuntime();
-        this.animRuntime.lastState = nextState;
+      this.currentSurface = ragRef.surface;
+      if (ragResult === 'RECOVERED') {
         return;
       }
 
+      this.currentRotation = ragRef.currentRotation;
+      this.grounded = ragRef.grounded;
+      this.wastedTimer = ragRef.wastedTimer;
       this.state = 'RAGDOLL_FALL';
       this.jumpQueued = false;
       return;
@@ -3394,7 +2727,8 @@ export class SanAndreasController {
       this.wallSlamTimer <= 0
     ) {
       const activeCheckHeight = this.crouching ? CROUCH_HEIGHT : STAND_HEIGHT;
-      const blockInfo = this.getWallBlockInfo(
+      const blockInfo = this.physics.getWallBlockInfo(
+        this.pos,
         desiredDirX,
         desiredDirZ,
         activeCheckHeight,
@@ -3416,7 +2750,8 @@ export class SanAndreasController {
           if (slideLen > 0.15) {
             desiredDirX = slideX / slideLen;
             desiredDirZ = slideZ / slideLen;
-            const secondCheck = this.getWallBlockInfo(
+            const secondCheck = this.physics.getWallBlockInfo(
+              this.pos,
               desiredDirX,
               desiredDirZ,
               activeCheckHeight,
@@ -3439,50 +2774,16 @@ export class SanAndreasController {
     if (this.wallSlamTimer > 0) {
       this.cancelCombatState();
       this.wallSlamTimer = Math.max(0, this.wallSlamTimer - dt);
-      this.vel.x = THREE.MathUtils.damp(this.vel.x, 0, 5.8, dt);
-      this.vel.z = THREE.MathUtils.damp(this.vel.z, 0, 5.8, dt);
-      this.vel.y = Math.max(TERMINAL_FALL_SPEED, this.vel.y - GRAVITY * dt);
-
-      const activeHeight = this.crouching ? CROUCH_HEIGHT : STAND_HEIGHT;
-      const stepAllowance = this.grounded ? STEP_UP_MAX_GROUNDED : STEP_UP_MAX_AIR;
-      const slamMove = Math.hypot(this.vel.x * dt, this.vel.y * dt, this.vel.z * dt);
-      const subSteps = Math.max(1, Math.ceil(slamMove / 0.08));
-      const subDt = dt / subSteps;
-      let floor = this.getFloorHeightUnderPlayer(this.pos.x, this.pos.z, this.pos.y, stepAllowance);
-
-      for (let s = 0; s < subSteps; s++) {
-        const preX = this.pos.x;
-        const preY = this.pos.y;
-        const preZ = this.pos.z;
-        this.pos.x += this.vel.x * subDt;
-        this.pos.z += this.vel.z * subDt;
-        this.pos.y += this.vel.y * subDt;
-        this.resolveCeilingCollisions(activeHeight);
-        floor = this.getFloorHeightUnderPlayer(
-          this.pos.x,
-          this.pos.z,
-          Math.max(preY, this.pos.y),
-          stepAllowance
-        );
-        if (this.pos.y <= floor.y + 0.08 && this.vel.y <= 0.15) {
-          this.pos.y = floor.y;
-          this.vel.y = 0;
-          this.grounded = true;
-        }
-        this.resolveHorizontalCollisions(activeHeight, stepAllowance, 0, preX, preZ);
-        this.resolveDoorCollisions(activeHeight, true);
-        this.resolveDummyCollisions(activeHeight);
-      }
-
-      floor = this.getFloorHeightUnderPlayer(this.pos.x, this.pos.z, this.pos.y, stepAllowance);
-      this.currentSurface = floor.surface;
-      if (this.pos.y <= floor.y + 0.08 && this.vel.y <= 0.15) {
-        this.pos.y = floor.y;
-        this.vel.y = 0;
-        this.grounded = true;
-      } else {
-        this.grounded = false;
-      }
+      const slamRes = this.physics.stepWallSlamBody(
+        this.pos,
+        this.vel,
+        this.grounded,
+        this.crouching,
+        this.currentRotation,
+        dt
+      );
+      this.grounded = slamRes.grounded;
+      this.currentSurface = slamRes.surface;
 
       this.sprintMeter = 0;
       this.moveBlendRatio = 0;
@@ -3983,120 +3284,68 @@ export class SanAndreasController {
     }
 
     // 9. Horizontal Velocity Integration
-    if (this.grounded) {
-      if (blockedAgainstWall) {
-        this.vel.x = 0;
-        this.vel.z = 0;
-      } else {
-        const accel = hasMoveInput ? (this.skidTimer > 0 ? 13 : 18.0) : 19.0;
-        const lungeScale = hasMoveInput ? 0.35 : 1.0;
-        const desiredVx = desiredDirX * targetSpeed + this.punchLungeVelX * lungeScale;
-        const desiredVz = desiredDirZ * targetSpeed + this.punchLungeVelZ * lungeScale;
-        this.vel.x = THREE.MathUtils.damp(this.vel.x, desiredVx, accel, dt);
-        this.vel.z = THREE.MathUtils.damp(this.vel.z, desiredVz, accel, dt);
-      }
-    } else if (hasMoveInput) {
-      this.vel.x = THREE.MathUtils.damp(
-        this.vel.x,
-        desiredDirX * Math.max(targetSpeed, currentHorizSpeed),
-        2.4,
-        dt
-      );
-      this.vel.z = THREE.MathUtils.damp(
-        this.vel.z,
-        desiredDirZ * Math.max(targetSpeed, currentHorizSpeed),
-        2.4,
-        dt
-      );
-    }
+    this.physics.integrateHorizontalVelocity(
+      this.vel,
+      {
+        grounded: this.grounded,
+        blockedAgainstWall,
+        hasMoveInput,
+        skidActive: this.skidTimer > 0,
+        desiredDirX,
+        desiredDirZ,
+        targetSpeed,
+        currentHorizSpeed,
+        punchLungeVelX: this.punchLungeVelX,
+        punchLungeVelZ: this.punchLungeVelZ,
+      },
+      dt
+    );
 
     // 10. Gravity, Sub-stepped Vertical Floor Sweep (before horizontal resolve!), Step-Down & Heavy Floor Impact
     const wasGrounded = this.grounded;
-    const preStepX = this.pos.x;
-    const preStepY = this.pos.y;
-    const preStepZ = this.pos.z;
-    const prevVelY = this.vel.y;
-    this.vel.y = Math.max(TERMINAL_FALL_SPEED, this.vel.y - GRAVITY * dt);
+    const sweep = this.physics.stepCharacterBody(
+      this.pos,
+      this.vel,
+      {
+        wasGrounded,
+        crouching: this.crouching,
+        jumpLaunchPending: this.jumpLaunchPending,
+        currentRotation: this.currentRotation,
+        activeLadder: Boolean(this.activeLadder),
+        climbActive: this.climbTimer > 0,
+        ragdollActive: this.ragdollEngine.playerState.active,
+        wallSlamActive: this.wallSlamTimer > 0,
+        doorBargeCooldown: this.doorBargeCooldown,
+        sprintMeter: this.sprintMeter,
+        preImpactSprintMeter,
+      },
+      dt
+    );
 
-    const activeHeight = this.crouching ? CROUCH_HEIGHT : STAND_HEIGHT;
-    const stepAllowance = this.grounded ? STEP_UP_MAX_GROUNDED : STEP_UP_MAX_AIR;
-    const moveDist = Math.hypot(this.vel.x * dt, this.vel.y * dt, this.vel.z * dt);
-    const subSteps = Math.max(1, Math.ceil(moveDist / 0.08));
-    const subDt = dt / subSteps;
-
-    let floor = this.getFloorHeightUnderPlayer(this.pos.x, this.pos.z, this.pos.y, stepAllowance);
-    let landedInStep = false;
-    this.wallCollisionHit.hit = false;
-    this.wallCollisionHit.inwardSpeed = 0;
-
-    for (let s = 0; s < subSteps; s++) {
-      const preX = this.pos.x;
-      const preY = this.pos.y;
-      const preZ = this.pos.z;
-      this.pos.x += this.vel.x * subDt;
-      this.pos.z += this.vel.z * subDt;
-      this.pos.y += this.vel.y * subDt;
-      this.resolveCeilingCollisions(activeHeight);
-
-      // Resolve vertical support BEFORE horizontal box push-out so landing never sinks below a deck/pad and ejects sideways
-      floor = this.getFloorHeightUnderPlayer(
-        this.pos.x,
-        this.pos.z,
-        Math.max(preY, this.pos.y),
-        stepAllowance
-      );
-      if (
-        (wasGrounded || this.vel.y <= 0) &&
-        this.pos.y <= floor.y + (wasGrounded ? 0.08 : 0.0)
-      ) {
-        this.pos.y = floor.y;
-        this.vel.y = 0;
-        landedInStep = true;
-      }
-
-      this.resolveHorizontalCollisions(activeHeight, stepAllowance, 0, preX, preZ);
-      this.resolveDoorCollisions(
-        activeHeight,
-        true,
-        true,
-        preImpactSprintMeter > PLAYER_SPRINT_THRESHOLD
-      );
-      this.resolveDummyCollisions(activeHeight);
+    if (sweep.doorBargeEvent) {
+      const barge = sweep.doorBargeEvent;
+      this.sprintMeter = barge.nextSprintMeter;
+      this.doorBargeSide = barge.side;
+      this.doorBargeStrength = barge.strength;
+      this.doorBargeTimer = this.doorBargeDuration;
+      this.doorBargeCooldown = 0.45;
+      this.camImpactVel -= 3.2 + barge.strength * 2.1;
+      this.spawnFloorImpact(barge.contactX, barge.contactY, barge.contactZ, barge.strength * 1.1);
     }
 
-    if (
-      wasGrounded &&
-      !this.crouching &&
-      preImpactSprintMeter > 5.0 &&
-      this.wallCollisionHit.hit &&
-      this.wallCollisionHit.inwardSpeed >= 2.75 &&
-      this.wallCollisionHit.dirDot < -0.68 &&
-      this.wallCollisionHit.maxBoxY > this.pos.y + 0.55
-    ) {
+    if (sweep.wallSlamHit) {
       this.triggerWallSlam(
-        this.wallCollisionHit.nx,
-        this.wallCollisionHit.nz,
-        this.wallCollisionHit.inwardSpeed
+        sweep.wallSlamHit.nx,
+        sweep.wallSlamHit.nz,
+        sweep.wallSlamHit.inwardSpeed
       );
       return;
     }
 
-    floor = this.getFloorHeightUnderPlayer(this.pos.x, this.pos.z, this.pos.y, stepAllowance);
+    const { preStepX, preStepY, preStepZ, prevVelY, floor } = sweep;
     this.currentSurface = floor.surface;
 
-    // Smooth stair/curb step-down magnet so stepping down normal/big stairs stays grounded with feet
-    const steppedDown =
-      wasGrounded &&
-      !this.jumpLaunchPending &&
-      this.vel.y <= 0.15 &&
-      this.pos.y > floor.y &&
-      this.pos.y - floor.y <= STEP_DOWN_MAX_GROUNDED;
-
-    if (
-      landedInStep ||
-      steppedDown ||
-      ((this.grounded || this.vel.y <= 0) && this.pos.y <= floor.y + (this.grounded ? 0.08 : 0.0))
-    ) {
+    if (sweep.supported) {
       if (!wasGrounded) {
         const impact = THREE.MathUtils.clamp((-prevVelY - 1.8) / 7.2, 0.28, 1.15);
         this.landingImpact = Math.max(this.landingImpact, impact);
@@ -4116,9 +3365,9 @@ export class SanAndreasController {
           const dirX = moveLen > 0.15 ? this.vel.x / moveLen : Math.sin(this.currentRotation);
           const dirZ = moveLen > 0.15 ? this.vel.z / moveLen : Math.cos(this.currentRotation);
           this.startFallRagdoll(dirX, dirZ, fallVelX, fallVelY, fallVelZ, true);
-          this.ragdollOnGround = true;
-          this.ragdollImpactSpeed = impactSpeed;
-          this.ragdollRecoverDuration = RAGDOLL_RECOVER_DURATION;
+          this.ragdollEngine.playerState.onGround = true;
+          this.ragdollEngine.playerState.impactSpeed = impactSpeed;
+          this.ragdollEngine.playerState.recoverDuration = RAGDOLL_RECOVER_DURATION;
           this.grounded = true;
           const slamScale = THREE.MathUtils.clamp((impactSpeed - 5.0) / 7.5, 0.72, 1.35);
           this.spawnFloorImpact(this.pos.x, floor.y, this.pos.z, slamScale);
@@ -4296,7 +3545,7 @@ export class SanAndreasController {
       !this.attackModeHeld &&
       this.punchTimer <= 0 &&
       this.climbTimer <= 0 &&
-      !this.ragdollActive &&
+      !this.ragdollEngine.playerState.active &&
       !this.activeLadder &&
       nowSec - this.lastMouseMoveTime > 0.95 &&
       Math.hypot(this.vel.x, this.vel.z) > 1.2
@@ -4309,7 +3558,7 @@ export class SanAndreasController {
 
     const effectiveYaw = this.lookBehind ? normalizeAngle(this.camYaw + Math.PI) : this.camYaw;
 
-    const targetHeight = this.ragdollOnGround ? 0.70 : this.crouching ? 0.98 : 1.68;
+    const targetHeight = this.ragdollEngine.playerState.onGround ? 0.70 : this.crouching ? 0.98 : 1.68;
     this.camHeightOffset = THREE.MathUtils.damp(this.camHeightOffset, targetHeight, 12, dt);
 
     const camImpactAcc = -165 * this.camImpactY - 15.5 * this.camImpactVel;
@@ -4343,7 +3592,7 @@ export class SanAndreasController {
     _camRight.set(-_camForward.z, 0, _camForward.x);
 
     const baseAnchorY = this.pos.y + this.visualStepOffsetY + this.camHeightOffset + this.camImpactY;
-    const shoulderWeight = this.ragdollOnGround ? 0.35 : 1.0;
+    const shoulderWeight = this.ragdollEngine.playerState.onGround ? 0.35 : 1.0;
     const desiredRightOffset = THREE.MathUtils.clamp(0.48 + dist * 0.12, 0.58, 1.02) * shoulderWeight;
 
     // Prevent right-shoulder offset from clipping through a wall right next to the player
@@ -4354,21 +3603,7 @@ export class SanAndreasController {
       const sx = this.pos.x + _camRight.x * desiredRightOffset * f;
       const sy = baseAnchorY;
       const sz = this.pos.z + _camRight.z * desiredRightOffset * f;
-      let hit = false;
-      for (const box of this.world.colliders) {
-        if (
-          sx >= box.minX - 0.18 &&
-          sx <= box.maxX + 0.18 &&
-          sy >= box.minY - 0.18 &&
-          sy <= box.maxY + 0.18 &&
-          sz >= box.minZ - 0.18 &&
-          sz <= box.maxZ + 0.18
-        ) {
-          hit = true;
-          break;
-        }
-      }
-      if (hit) {
+      if (this.physics.isPointBlockedByCollider(sx, sy, sz, 0.18)) {
         safeRightOffset = desiredRightOffset * Math.max(0, (i - 1) / shoulderSteps);
         break;
       }
@@ -4397,22 +3632,7 @@ export class SanAndreasController {
       const sx = THREE.MathUtils.lerp(_camTarget.x, _camDesired.x, f);
       const sy = THREE.MathUtils.lerp(_camTarget.y, _camDesired.y, f);
       const sz = THREE.MathUtils.lerp(_camTarget.z, _camDesired.z, f);
-      let blocked = sy < 0.18;
-      if (!blocked) {
-        for (const box of this.world.colliders) {
-          if (
-            sx >= box.minX - 0.18 &&
-            sx <= box.maxX + 0.18 &&
-            sy >= box.minY - 0.18 &&
-            sy <= box.maxY + 0.18 &&
-            sz >= box.minZ - 0.18 &&
-            sz <= box.maxZ + 0.18
-          ) {
-            blocked = true;
-            break;
-          }
-        }
-      }
+      const blocked = sy < 0.18 || this.physics.isPointBlockedByCollider(sx, sy, sz, 0.18);
       if (blocked) {
         safeFrac = Math.max(0.16, (i - 1) / steps);
         break;
@@ -4558,11 +3778,11 @@ export class SanAndreasController {
       this.updateImpactFx(dt);
 
       const renderY =
-        !this.climbTimer && !this.activeLadder && !this.ragdollActive
+        !this.climbTimer && !this.activeLadder && !this.ragdollEngine.playerState.active
           ? this.pos.y + this.visualStepOffsetY
           : this.pos.y;
 
-      if (this.ragdollActive) {
+      if (this.ragdollEngine.playerState.active) {
         // Real 19-node ActiveHumanoidRagdoll drives player bones & shadow directly in world space
         this.playerRig.updateDuffelPhysics(0, 0, 0, 0, 0, 0);
       } else {
@@ -4632,13 +3852,13 @@ export class SanAndreasController {
           landingImpact: this.landingImpact,
           landingImpactSide: this.landingImpactSide,
           landHardDuration: this.landHardDuration,
-          ragdollDirX: this.ragdollDirX,
-          ragdollDirZ: this.ragdollDirZ,
-          ragdollOnGround: this.ragdollOnGround,
-          ragdollAirTime: this.ragdollAirTime,
-          ragdollRecoverTime: this.ragdollRecoverTimer,
-          ragdollRecoverDuration: this.ragdollRecoverDuration,
-          ragdollImpactSpeed: this.ragdollImpactSpeed,
+          ragdollDirX: this.ragdollEngine.playerState.dirX,
+          ragdollDirZ: this.ragdollEngine.playerState.dirZ,
+          ragdollOnGround: this.ragdollEngine.playerState.onGround,
+          ragdollAirTime: this.ragdollEngine.playerState.airTime,
+          ragdollRecoverTime: this.ragdollEngine.playerState.recoverTimer,
+          ragdollRecoverDuration: this.ragdollEngine.playerState.recoverDuration,
+          ragdollImpactSpeed: this.ragdollEngine.playerState.impactSpeed,
           wallSlamSide: this.wallSlamSide,
           ladder: ladderPose,
           doorReach: doorReachPose,
@@ -4721,6 +3941,9 @@ export class SanAndreasController {
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
     this.cleanupFns.forEach((fn) => fn());
+    if (this.playerRagdoll) {
+      this.ragdollEngine.unregisterHumanoidRagdoll(this.playerRagdoll);
+    }
     this.impactFxGeos.forEach((g) => g.dispose());
     this.impactFxMats.forEach((m) => m.dispose());
     this.playerRig.dispose();

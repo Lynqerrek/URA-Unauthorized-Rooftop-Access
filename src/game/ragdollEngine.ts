@@ -1,11 +1,13 @@
 import * as THREE from 'three';
-import { PlayerJoints } from '../playerModel';
-import { PunchStrikeType, WorldBoxCollider } from '../types';
-import { HUMANOID_BONE_SPEC } from './spec';
+import { PlayerJoints } from './playerModel';
+import { FightingDummy, PunchStrikeType, SurfaceType, WorldBoxCollider } from './types';
+import { HUMANOID_BONE_SPEC } from './locomotion/spec';
 
 export type GroundHeightSampler = (x: number, z: number, refY: number) => number;
 export type BaseGroundHeightSampler = (x: number, z: number) => number;
 export type ActiveRagdollMode = 'CALM' | 'REACTION' | 'LIMP' | 'GET_UP';
+
+export const RAGDOLL_RECOVER_DURATION = 1.95;
 
 export interface ActiveRagdollOptions {
   startCalm?: boolean;
@@ -64,9 +66,18 @@ const GRAVITY = 21.5;
 const MAX_LIN_SPEED = 13.5;
 const MAX_ANG_SPEED = 6.8;
 
+function normalizeAngleRad(a: number): number {
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+function shortestAngleDiffRad(from: number, to: number): number {
+  return normalizeAngleRad(to - from);
+}
+
 /**
- * Heavy GTA IV / V-inspired 11-segment Articulated Rigid-Body XPBD Ragdoll Engine
- * dedicated to the player's Edge Slip / High-Fall ragdoll state (RAGDOLL_FALL).
+ * Heavy GTA IV / V-inspired 11-segment Articulated Rigid-Body XPBD Ragdoll Engine.
  *
  * Uses true rigid bodies (position, quaternion orientation, mass, inertia, linear & angular
  * velocity) with exact XPBD joint pivot constraints, anatomical swing-twist & 1-DOF hinge limits,
@@ -115,7 +126,6 @@ export class ActiveHumanoidRagdoll {
   private readonly _v2 = new THREE.Vector3();
   private readonly _v3 = new THREE.Vector3();
   private readonly _v4 = new THREE.Vector3();
-  private readonly _v5 = new THREE.Vector3();
   private readonly _rA = new THREE.Vector3();
   private readonly _rB = new THREE.Vector3();
   private readonly _pA = new THREE.Vector3();
@@ -138,7 +148,6 @@ export class ActiveHumanoidRagdoll {
   private readonly _qDelta = new THREE.Quaternion();
   private readonly _qId = new THREE.Quaternion();
   private readonly _qStepA = new THREE.Quaternion();
-  private readonly _qStepB = new THREE.Quaternion();
   private readonly _euler = new THREE.Euler(0, 0, 0, 'XYZ');
 
   private readonly _vecPelvisToLumbar = new THREE.Vector3(0, BONE_DIM.PELVIS_TO_LUMBAR_Y, 0);
@@ -1545,5 +1554,224 @@ export class ActiveHumanoidRagdoll {
     j.contactShadow.position.set(pel.pos.x, shadowFloor + 0.015, pel.pos.z);
     const heightAlpha = THREE.MathUtils.clamp(1 - (pel.pos.y - shadowFloor - 0.85) * 0.45, 0.22, 0.62);
     (j.contactShadow.material as THREE.MeshBasicMaterial).opacity = heightAlpha;
+  }
+}
+
+export interface PlayerRagdollState {
+  active: boolean;
+  onGround: boolean;
+  airTime: number;
+  recoverTimer: number;
+  recoverDuration: number;
+  impactSpeed: number;
+  startY: number;
+  dirX: number;
+  dirZ: number;
+  fallDamageApplied: boolean;
+  peakDownSpeed: number;
+}
+
+export interface PlayerRagdollStepCallbacks {
+  getFloorHeightUnder: (x: number, z: number, currentY: number) => { y: number; surface: SurfaceType };
+  onFallDamage: (impactSpeed: number, surface: SurfaceType) => void;
+  onFloorImpact: (x: number, floorY: number, z: number, slapScale: number) => void;
+  onWastedTimeout: () => void;
+  onRecovered: (pelvisX: number, floorY: number, pelvisZ: number, recoveredYaw: number) => void;
+}
+
+export type PlayerRagdollStepResult = 'ACTIVE' | 'WASTED_RESET' | 'RECOVERED';
+
+/**
+ * Unified Ragdoll Engine service accessed by gameplay controllers and world entities.
+ * Creates/manages ActiveHumanoidRagdoll instances and drives player fall/get-up state.
+ */
+export class RagdollEngine {
+  private readonly instances = new Set<ActiveHumanoidRagdoll>();
+  private readonly pelvisTmp = new THREE.Vector3();
+
+  public readonly playerState: PlayerRagdollState = {
+    active: false,
+    onGround: false,
+    airTime: 0,
+    recoverTimer: 0,
+    recoverDuration: RAGDOLL_RECOVER_DURATION,
+    impactSpeed: 0,
+    startY: 0,
+    dirX: 1,
+    dirZ: 0,
+    fallDamageApplied: false,
+    peakDownSpeed: 0,
+  };
+
+  public createHumanoidRagdoll(
+    joints: PlayerJoints,
+    spawnX: number,
+    spawnZ: number,
+    spawnYaw: number,
+    sampleGround: GroundHeightSampler,
+    colliders: WorldBoxCollider[],
+    options?: ActiveRagdollOptions
+  ): ActiveHumanoidRagdoll {
+    const ragdoll = new ActiveHumanoidRagdoll(
+      joints,
+      spawnX,
+      spawnZ,
+      spawnYaw,
+      sampleGround,
+      colliders,
+      options
+    );
+    this.instances.add(ragdoll);
+    return ragdoll;
+  }
+
+  public unregisterHumanoidRagdoll(ragdoll: ActiveHumanoidRagdoll): void {
+    this.instances.delete(ragdoll);
+  }
+
+  public resetPlayerState(playerRagdoll?: ActiveHumanoidRagdoll): void {
+    if (playerRagdoll) {
+      playerRagdoll.reset();
+      playerRagdoll.restoreProceduralRigFrame();
+    }
+    this.playerState.active = false;
+    this.playerState.onGround = false;
+    this.playerState.airTime = 0;
+    this.playerState.recoverTimer = 0;
+    this.playerState.recoverDuration = RAGDOLL_RECOVER_DURATION;
+    this.playerState.impactSpeed = 0;
+    this.playerState.startY = 0;
+    this.playerState.fallDamageApplied = false;
+    this.playerState.peakDownSpeed = 0;
+  }
+
+  public startPlayerFall(
+    playerRagdoll: ActiveHumanoidRagdoll,
+    joints: PlayerJoints,
+    pos: THREE.Vector3,
+    currentRotation: number,
+    dirX: number,
+    dirZ: number,
+    fallVelX: number,
+    fallVelY: number,
+    fallVelZ: number,
+    wasted: boolean,
+    damageAlreadyApplied: boolean
+  ): void {
+    const len = Math.hypot(dirX, dirZ);
+    const nx = len > 1e-4 ? dirX / len : Math.sin(currentRotation);
+    const nz = len > 1e-4 ? dirZ / len : Math.cos(currentRotation);
+
+    this.playerState.dirX = nx;
+    this.playerState.dirZ = nz;
+    this.playerState.active = true;
+    this.playerState.onGround = false;
+    this.playerState.airTime = 0.35;
+    this.playerState.recoverTimer = 0;
+    this.playerState.recoverDuration = RAGDOLL_RECOVER_DURATION;
+    this.playerState.impactSpeed = 0;
+    this.playerState.startY = pos.y;
+    this.playerState.fallDamageApplied = damageAlreadyApplied;
+    this.playerState.peakDownSpeed = Math.max(0, -fallVelY);
+
+    joints.root.position.set(pos.x, pos.y, pos.z);
+    joints.root.rotation.y = currentRotation;
+    playerRagdoll.enterLimpFromLiveRig(
+      fallVelX,
+      fallVelY,
+      fallVelZ,
+      nx,
+      nz,
+      currentRotation,
+      !wasted
+    );
+  }
+
+  public stepPlayerFall(
+    playerRagdoll: ActiveHumanoidRagdoll,
+    dt: number,
+    pos: THREE.Vector3,
+    vel: THREE.Vector3,
+    rotationRef: { currentRotation: number; surface: SurfaceType; grounded: boolean; wastedTimer: number },
+    dummies: FightingDummy[],
+    wasted: boolean,
+    callbacks: PlayerRagdollStepCallbacks
+  ): PlayerRagdollStepResult {
+    playerRagdoll.allowAutoGetUp = !wasted;
+
+    for (const dummy of dummies) {
+      if (dummy.health <= 0) continue;
+      playerRagdoll.resolveCylinderObstacle(
+        dummy.x,
+        dummy.z,
+        dummy.radius,
+        dummy.baseY,
+        dummy.baseY + dummy.height
+      );
+    }
+
+    playerRagdoll.step(dt);
+    playerRagdoll.getPelvisPosition(this.pelvisTmp);
+    playerRagdoll.getCenterOfMassVelocity(vel);
+    this.playerState.peakDownSpeed = Math.max(this.playerState.peakDownSpeed, -vel.y);
+
+    const ragFloor = callbacks.getFloorHeightUnder(
+      this.pelvisTmp.x,
+      this.pelvisTmp.z,
+      this.pelvisTmp.y
+    );
+    rotationRef.surface = ragFloor.surface;
+    const pelClearance = this.pelvisTmp.y - ragFloor.y;
+    const peakSlap = playerRagdoll.consumeImpactPeakSpeed();
+    if (peakSlap > 4.2) {
+      if (!this.playerState.fallDamageApplied) {
+        callbacks.onFallDamage(Math.max(peakSlap, this.playerState.peakDownSpeed), ragFloor.surface);
+        this.playerState.fallDamageApplied = true;
+      }
+      if (!this.playerState.onGround) {
+        const slapScale = THREE.MathUtils.clamp((peakSlap - 2.0) / 7.5, 0.55, 1.3);
+        callbacks.onFloorImpact(this.pelvisTmp.x, ragFloor.y, this.pelvisTmp.z, slapScale);
+      }
+    }
+
+    this.playerState.onGround =
+      playerRagdoll.mode === 'GET_UP' ||
+      (playerRagdoll.mode === 'LIMP' && pelClearance < 0.48);
+    rotationRef.grounded = this.playerState.onGround;
+
+    // Track pelvis smoothly without jarring camera height snaps
+    const targetAnchorY = Math.max(
+      ragFloor.y,
+      this.pelvisTmp.y - (playerRagdoll.mode === 'GET_UP' ? 0.88 : 0.28)
+    );
+    pos.x = this.pelvisTmp.x;
+    pos.z = this.pelvisTmp.z;
+    pos.y = THREE.MathUtils.damp(pos.y, targetAnchorY, 14, dt);
+
+    if (playerRagdoll.mode === 'GET_UP') {
+      const yawDiff = shortestAngleDiffRad(rotationRef.currentRotation, playerRagdoll.getCurrentYaw());
+      rotationRef.currentRotation = normalizeAngleRad(
+        rotationRef.currentRotation + yawDiff * Math.min(1, 10 * dt)
+      );
+    }
+
+    if (!this.playerState.onGround) {
+      this.playerState.airTime += dt;
+    } else if (wasted) {
+      rotationRef.wastedTimer -= dt;
+      if (rotationRef.wastedTimer <= 0) {
+        callbacks.onWastedTimeout();
+        return 'WASTED_RESET';
+      }
+    } else if (playerRagdoll.hasFinishedRecovery()) {
+      this.playerState.active = false;
+      this.playerState.onGround = false;
+      const recoveredYaw = normalizeAngleRad(playerRagdoll.getCurrentYaw());
+      playerRagdoll.restoreProceduralRigFrame();
+      callbacks.onRecovered(this.pelvisTmp.x, ragFloor.y, this.pelvisTmp.z, recoveredYaw);
+      return 'RECOVERED';
+    }
+
+    return 'ACTIVE';
   }
 }
