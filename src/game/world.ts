@@ -4,7 +4,7 @@ import { ActiveHumanoidRagdoll, RagdollEngine } from './ragdollEngine';
 import { HumanDummyBoxingStance } from './locomotion/dummyStance';
 import { createHumanDummyRig } from './playerModel';
 import { ProceduralTextureSet } from './textures';
-import { FightingDummy, LadderVolume, SurfaceType, SwingingDoor, WorldBoxCollider } from './types';
+import { FightingDummy, LadderVolume, SurfaceType, SwingingDoor, WorldBoxCollider, WorldSweeper } from './types';
 
 export interface WorldEnvironment {
   group: THREE.Group;
@@ -12,6 +12,7 @@ export interface WorldEnvironment {
   ladders: LadderVolume[];
   doors: SwingingDoor[];
   dummies: FightingDummy[];
+  sweepers: WorldSweeper[];
   getBaseSurfaceAt: (x: number, z: number) => SurfaceType;
   dispose: () => void;
 }
@@ -25,6 +26,7 @@ export function createSanAndreasWorld(
   const ladders: LadderVolume[] = [];
   const doors: SwingingDoor[] = [];
   const dummies: FightingDummy[] = [];
+  const sweepers: WorldSweeper[] = [];
   const geometries: THREE.BufferGeometry[] = [];
   const materials: THREE.Material[] = [];
 
@@ -433,17 +435,31 @@ export function createSanAndreasWorld(
       group.add(rung);
     }
 
-    // Solid physical collision for ladder rails + rungs (active ladder climbing uses section 0b)
+    // Solid physical collision for ladder up to deckTopY (active ladder climbing uses section 0b)
+    // Keep the center exit opening above deckTopY completely open so jumping over the ladder works cleanly.
     colliders.push({
       minX: rungX - 0.042,
       maxX: rungX + 0.042,
       minY: towerPadY,
-      maxY: towerPadY + railHeight,
+      maxY: deckTopY,
       minZ: rungZ - railHalfWidth - 0.032,
       maxZ: rungZ + railHalfWidth + 0.032,
       climbable: false,
       surface: 'concrete',
     });
+    for (const side of [-1, 1]) {
+      const rz = rungZ + side * railHalfWidth;
+      colliders.push({
+        minX: rungX - 0.032,
+        maxX: rungX + 0.032,
+        minY: deckTopY,
+        maxY: towerPadY + railHeight,
+        minZ: rz - 0.032,
+        maxZ: rz + 0.032,
+        climbable: false,
+        surface: 'concrete',
+      });
+    }
 
     ladders.push({
       rungX,
@@ -463,13 +479,15 @@ export function createSanAndreasWorld(
   // Existing East Watchtower (3x taller)
   buildWatchtower(37.5, 2.5, false);
 
-  // 9. Multi-Part Los Santos Palm Trees
+  // 9. Multi-Part Los Santos Palm Trees (with 1:1 leaning trunk + canopy colliders)
   const buildPalmTree = (tx: number, tz: number, height: number, leanAngle: number, rotY: number) => {
     const palm = new THREE.Group();
     palm.position.set(tx, 0.14, tz);
     palm.rotation.y = rotY;
     group.add(palm);
 
+    const sinY = Math.sin(rotY);
+    const cosY = Math.cos(rotY);
     const segs = 6;
     const segH = height / segs;
     let curY = 0;
@@ -484,6 +502,22 @@ export function createSanAndreasWorld(
       seg.rotation.x = tilt;
       seg.castShadow = true;
       palm.add(seg);
+
+      // Exact world-space trunk segment AABB so trunk collision follows the actual curve
+      const wx = tx + sinY * curZ;
+      const wz = tz + cosY * curZ;
+      const rMid = (rBot + rTop) * 0.5;
+      colliders.push({
+        minX: wx - rMid,
+        maxX: wx + rMid,
+        minY: i === 0 ? 0 : 0.14 + curY,
+        maxY: 0.14 + curY + segH,
+        minZ: wz - rMid,
+        maxZ: wz + rMid,
+        climbable: false,
+        surface: 'wood',
+      });
+
       curY += segH;
     }
 
@@ -505,13 +539,27 @@ export function createSanAndreasWorld(
       crown.add(frondPivot);
     }
 
+    // Elevated palm crown/frond canopy colliders (supports mid-air tree hits & secondary drops)
+    const crownWX = tx + sinY * curZ;
+    const crownWY = 0.14 + curY;
+    const crownWZ = tz + cosY * curZ;
     colliders.push({
-      minX: tx - 0.24,
-      maxX: tx + 0.24,
-      minY: 0,
-      maxY: 3.5,
-      minZ: tz - 0.24,
-      maxZ: tz + 0.24,
+      minX: crownWX - 1.35,
+      maxX: crownWX + 1.35,
+      minY: crownWY - 0.34,
+      maxY: crownWY + 0.14,
+      minZ: crownWZ - 1.35,
+      maxZ: crownWZ + 1.35,
+      climbable: false,
+      surface: 'wood',
+    });
+    colliders.push({
+      minX: crownWX - 0.55,
+      maxX: crownWX + 0.55,
+      minY: crownWY + 0.14,
+      maxY: crownWY + 0.38,
+      minZ: crownWZ - 0.55,
+      maxZ: crownWZ + 0.55,
       climbable: false,
       surface: 'wood',
     });
@@ -863,6 +911,8 @@ export function createSanAndreasWorld(
         );
 
     let isDeadRagdoll = false;
+    let koFloorTimer = 0;
+    let lastDummyMode = deathRagdoll.mode;
     const _headTmp = new THREE.Vector3();
     const _chestTmp = new THREE.Vector3();
     const _posTmp = new THREE.Vector3();
@@ -903,13 +953,17 @@ export function createSanAndreasWorld(
         const totalDmg = Math.max(0, Math.round(dummyObj.totalDamageDealt ?? 0));
         const flash = THREE.MathUtils.clamp((dummyObj.damageFlashTimer ?? 0) / 1.4, 0, 1);
         const isKO = dummyObj.health <= 0;
+        const isGettingUp = isDeadRagdoll && deathRagdoll.mode === 'GET_UP';
 
         hpCtx.clearRect(0, 0, hpCanvas.width, hpCanvas.height);
 
         hpCtx.fillStyle = 'rgba(18, 21, 26, 0.94)';
         hpCtx.fillRect(8, 6, 272, 72);
-        hpCtx.strokeStyle =
-          isKO || flash > 0.1 ? 'rgba(248, 113, 113, 0.85)' : 'rgba(255, 255, 255, 0.24)';
+        hpCtx.strokeStyle = isGettingUp
+          ? 'rgba(78, 168, 79, 0.85)'
+          : isKO || flash > 0.1
+          ? 'rgba(248, 113, 113, 0.85)'
+          : 'rgba(255, 255, 255, 0.24)';
         hpCtx.lineWidth = 2;
         hpCtx.strokeRect(8, 6, 272, 72);
 
@@ -920,8 +974,8 @@ export function createSanAndreasWorld(
 
         hpCtx.font = '600 15px "JetBrains Mono", monospace';
         hpCtx.textAlign = 'right';
-        hpCtx.fillStyle = isKO ? '#f87171' : hpRatio <= 0.25 ? '#fca5a5' : '#e7e5e4';
-        hpCtx.fillText(isKO ? 'KO' : `${hpCur} / ${dummyObj.maxHealth}`, 270, 26);
+        hpCtx.fillStyle = isGettingUp ? '#86efac' : isKO ? '#f87171' : hpRatio <= 0.25 ? '#fca5a5' : '#e7e5e4';
+        hpCtx.fillText(isGettingUp ? 'GETTING UP' : isKO ? 'KO' : `${hpCur} / ${dummyObj.maxHealth}`, 270, 26);
 
         hpCtx.fillStyle = 'rgba(0, 0, 0, 0.84)';
         hpCtx.fillRect(18, 34, 252, 10);
@@ -947,6 +1001,8 @@ export function createSanAndreasWorld(
         if (dummyObj.health <= 0) {
           if (!isDeadRagdoll) {
             isDeadRagdoll = true;
+            koFloorTimer = 0;
+            deathRagdoll.allowAutoGetUp = false;
             dummyObj.height = 0.36;
             deathRagdoll.enterKnockoutFromLiveRig(
               impWorldX,
@@ -974,12 +1030,45 @@ export function createSanAndreasWorld(
         }
 
         if (isDeadRagdoll) {
+          koFloorTimer += dt;
+          if (koFloorTimer >= 1.45) {
+            deathRagdoll.allowAutoGetUp = true;
+          }
           deathRagdoll.step(dt);
+          if (deathRagdoll.mode !== lastDummyMode) {
+            lastDummyMode = deathRagdoll.mode;
+            dummyObj.updateHealthBar();
+          }
           deathRagdoll.getPelvisPosition(_pelTmp);
+
+          if (deathRagdoll.hasFinishedRecovery()) {
+            const recoveredYaw = deathRagdoll.getCurrentYaw();
+            const standX = THREE.MathUtils.clamp(_pelTmp.x, -44, 44);
+            const standZ = THREE.MathUtils.clamp(_pelTmp.z, -44, 44);
+            const standY = sampleWorldGround(standX, standZ, _pelTmp.y + 0.5);
+            isDeadRagdoll = false;
+            koFloorTimer = 0;
+            deathRagdoll.allowAutoGetUp = false;
+            deathRagdoll.reset();
+            deathRagdoll.restoreProceduralRigFrame();
+            lastDummyMode = deathRagdoll.mode;
+            stance.reset();
+            stance.setHomePosition(standX, standY, standZ, recoveredYaw);
+            dummyObj.x = standX;
+            dummyObj.z = standZ;
+            dummyObj.baseY = standY;
+            dummyObj.height = 1.82;
+            dummyObj.health = maxHealth;
+            dummyObj.lastDamageDealt = 0;
+            dummyObj.updateHealthBar();
+            hpSprite.position.set(standX, standY + 2.12, standZ);
+            return;
+          }
+
           deathRagdoll.getCombatTargetPoints(_headTmp, _chestTmp);
           dummyObj.x = _pelTmp.x;
           dummyObj.z = _pelTmp.z;
-          dummyObj.height = 0.36;
+          dummyObj.height = deathRagdoll.mode === 'GET_UP' ? 1.45 : 0.36;
 
           const targetBadgeY = Math.max(_headTmp.y, _chestTmp.y, _pelTmp.y) + 0.56;
           hpSprite.position.x = THREE.MathUtils.damp(hpSprite.position.x, _chestTmp.x, 12, dt);
@@ -1001,9 +1090,13 @@ export function createSanAndreasWorld(
       },
       resetArticulation: () => {
         isDeadRagdoll = false;
+        koFloorTimer = 0;
+        deathRagdoll.allowAutoGetUp = false;
         deathRagdoll.reset();
         deathRagdoll.restoreProceduralRigFrame();
+        lastDummyMode = deathRagdoll.mode;
         stance.reset();
+        stance.setHomePosition(dummyX, baseY, dummyZ, initYaw);
         dummyObj.x = dummyX;
         dummyObj.z = dummyZ;
         dummyObj.baseY = baseY;
@@ -1027,12 +1120,363 @@ export function createSanAndreasWorld(
     dummies.push(dummyObj);
   }
 
+  // 14. Active-Balance Standing Ragdoll (Always live 11-segment physics, stumbles & gets back up)
+  {
+    const ragX = 8.6;
+    const ragZ = -0.2;
+    const baseY = 0.022;
+    const initYaw = -Math.PI / 2; // Faces -X toward spawn
+    const dummyRadius = 0.31;
+
+    const ragRoot = new THREE.Group();
+    ragRoot.position.set(0, 0, 0);
+    group.add(ragRoot);
+
+    const ragRig = createHumanDummyRig(textures);
+    ragRoot.add(ragRig.joints.root);
+
+    const statusCanvas = document.createElement('canvas');
+    statusCanvas.width = 288;
+    statusCanvas.height = 84;
+    const statusCtx = statusCanvas.getContext('2d');
+    const statusTex = new THREE.CanvasTexture(statusCanvas);
+    statusTex.colorSpace = THREE.SRGBColorSpace;
+    const statusSpriteMat = new THREE.SpriteMaterial({
+      map: statusTex,
+      transparent: true,
+      depthTest: true,
+      depthWrite: false,
+    });
+    const statusSprite = new THREE.Sprite(statusSpriteMat);
+    statusSprite.position.set(ragX, baseY + 2.12, ragZ);
+    statusSprite.scale.set(1.36, 0.39, 1);
+    ragRoot.add(statusSprite);
+
+    const activeStandOpts = {
+      startMode: 'ACTIVE_STAND' as const,
+      autoGetUp: true,
+      returnToActiveStandAfterGetUp: true,
+      baseGroundSampler: (x: number, z: number) => (getBaseSurfaceAt(x, z) === 'asphalt' ? 0.022 : 0.0),
+    };
+    const standingRagdoll = ragdollEngine
+      ? ragdollEngine.createHumanoidRagdoll(
+          ragRig.joints,
+          ragX,
+          ragZ,
+          initYaw,
+          sampleWorldGround,
+          colliders,
+          activeStandOpts
+        )
+      : new ActiveHumanoidRagdoll(
+          ragRig.joints,
+          ragX,
+          ragZ,
+          initYaw,
+          sampleWorldGround,
+          colliders,
+          activeStandOpts
+        );
+
+    const _headTmp = new THREE.Vector3();
+    const _chestTmp = new THREE.Vector3();
+    const _pelTmp = new THREE.Vector3();
+    let knockdowns = 0;
+    let lastMode = standingRagdoll.mode;
+
+    const ragDummyObj: FightingDummy = {
+      id: 'ragdoll_dummy_1',
+      kind: 'human',
+      root: ragRoot,
+      bodyPivot: ragRig.joints.rollPivot,
+      x: ragX,
+      z: ragZ,
+      baseY,
+      radius: dummyRadius,
+      height: 1.82,
+      health: 100,
+      maxHealth: 100,
+      infiniteHealth: true,
+      lastDamageDealt: 0,
+      totalDamageDealt: 0,
+      damageFlashTimer: 0,
+      tiltX: 0,
+      tiltZ: 0,
+      tiltVelX: 0,
+      tiltVelZ: 0,
+      getCombatTargetPoints: (outHead, outChest) => {
+        standingRagdoll.getCombatTargetPoints(outHead, outChest);
+      },
+      updateHealthBar: () => {
+        if (!statusCtx) return;
+        const mode = standingRagdoll.mode;
+        const flash = THREE.MathUtils.clamp((ragDummyObj.damageFlashTimer ?? 0) / 1.4, 0, 1);
+        const lastDmg = Math.max(0, Math.round(ragDummyObj.lastDamageDealt ?? 0));
+
+        const stateLabel =
+          mode === 'GET_UP' ? 'STANDING UP' : mode === 'LIMP' ? 'FALLEN' : 'BALANCING';
+        const stateColor =
+          mode === 'GET_UP' ? '#86efac' : mode === 'LIMP' ? '#fbbf24' : '#7ce07d';
+
+        statusCtx.clearRect(0, 0, statusCanvas.width, statusCanvas.height);
+        statusCtx.fillStyle = 'rgba(18, 21, 26, 0.94)';
+        statusCtx.fillRect(8, 6, 272, 72);
+        statusCtx.strokeStyle =
+          mode === 'LIMP'
+            ? 'rgba(251, 191, 36, 0.8)'
+            : mode === 'GET_UP'
+            ? 'rgba(134, 239, 172, 0.85)'
+            : 'rgba(124, 224, 125, 0.5)';
+        statusCtx.lineWidth = 2;
+        statusCtx.strokeRect(8, 6, 272, 72);
+
+        statusCtx.font = '600 14px "Plus Jakarta Sans", sans-serif';
+        statusCtx.fillStyle = '#f5f5f4';
+        statusCtx.textAlign = 'left';
+        statusCtx.fillText('STANDING RAGDOLL', 18, 26);
+
+        statusCtx.font = '600 13px "JetBrains Mono", monospace';
+        statusCtx.textAlign = 'right';
+        statusCtx.fillStyle = stateColor;
+        statusCtx.fillText(stateLabel, 270, 26);
+
+        statusCtx.fillStyle = 'rgba(0, 0, 0, 0.84)';
+        statusCtx.fillRect(18, 34, 252, 8);
+        statusCtx.fillStyle =
+          mode === 'LIMP' ? '#f59e0b' : mode === 'GET_UP' ? '#4ea84f' : '#3b82f6';
+        statusCtx.fillRect(18, 34, 252, 8);
+
+        statusCtx.font = '600 14px "JetBrains Mono", monospace';
+        statusCtx.textAlign = 'left';
+        statusCtx.fillStyle = flash > 0.05 ? '#fca5a5' : '#e7e5e4';
+        statusCtx.fillText(lastDmg > 0 ? `HIT ${lastDmg}` : 'SHOVE / PUNCH', 18, 64);
+
+        statusCtx.textAlign = 'right';
+        statusCtx.fillStyle = '#d6d3d1';
+        statusCtx.fillText(`FALLS ${knockdowns}`, 270, 64);
+
+        statusTex.needsUpdate = true;
+      },
+      applyHitImpulse: (impWorldX, impWorldZ, strength, isHigh, impWorldY = 0, strikeType) => {
+        const prevMode = standingRagdoll.mode;
+        standingRagdoll.applyStandingImpulse(
+          impWorldX,
+          impWorldY,
+          impWorldZ,
+          strength,
+          isHigh,
+          strikeType
+        );
+        if (prevMode === 'ACTIVE_STAND' && standingRagdoll.mode === 'LIMP') {
+          knockdowns += 1;
+        }
+        lastMode = standingRagdoll.mode;
+        ragDummyObj.updateHealthBar();
+      },
+      stepArticulation: (dt) => {
+        if ((ragDummyObj.damageFlashTimer ?? 0) > 0) {
+          ragDummyObj.damageFlashTimer = Math.max(0, (ragDummyObj.damageFlashTimer ?? 0) - dt);
+          if (ragDummyObj.damageFlashTimer === 0) {
+            ragDummyObj.updateHealthBar();
+          }
+        }
+
+        const prevMode = standingRagdoll.mode;
+        standingRagdoll.step(dt);
+        if (standingRagdoll.mode !== prevMode) {
+          if (prevMode === 'ACTIVE_STAND' && standingRagdoll.mode === 'LIMP') {
+            knockdowns += 1;
+          }
+          lastMode = standingRagdoll.mode;
+          ragDummyObj.updateHealthBar();
+        } else if (standingRagdoll.mode !== lastMode) {
+          lastMode = standingRagdoll.mode;
+          ragDummyObj.updateHealthBar();
+        }
+
+        standingRagdoll.getPelvisPosition(_pelTmp);
+        standingRagdoll.getCombatTargetPoints(_headTmp, _chestTmp);
+        ragDummyObj.x = _pelTmp.x;
+        ragDummyObj.z = _pelTmp.z;
+        ragDummyObj.baseY = Math.max(0, standingRagdoll.getGroundBaseY());
+        ragDummyObj.height = standingRagdoll.mode === 'LIMP' ? 0.55 : 1.82;
+
+        const targetBadgeY = Math.max(_headTmp.y, _chestTmp.y, _pelTmp.y) + 0.56;
+        statusSprite.position.x = THREE.MathUtils.damp(statusSprite.position.x, _chestTmp.x, 12, dt);
+        statusSprite.position.z = THREE.MathUtils.damp(statusSprite.position.z, _chestTmp.z, 12, dt);
+        statusSprite.position.y = THREE.MathUtils.damp(statusSprite.position.y, targetBadgeY, 12, dt);
+      },
+      resetArticulation: () => {
+        knockdowns = 0;
+        standingRagdoll.reset();
+        lastMode = standingRagdoll.mode;
+        ragDummyObj.x = ragX;
+        ragDummyObj.z = ragZ;
+        ragDummyObj.baseY = baseY;
+        ragDummyObj.height = 1.82;
+        ragDummyObj.health = 100;
+        ragDummyObj.lastDamageDealt = 0;
+        ragDummyObj.totalDamageDealt = 0;
+        ragDummyObj.damageFlashTimer = 0;
+        statusSprite.position.set(ragX, baseY + 2.12, ragZ);
+        ragDummyObj.updateHealthBar();
+      },
+      dispose: () => {
+        ragdollEngine?.unregisterHumanoidRagdoll(standingRagdoll);
+        ragRig.dispose();
+        statusTex.dispose();
+        statusSpriteMat.dispose();
+      },
+    };
+
+    ragDummyObj.updateHealthBar();
+    dummies.push(ragDummyObj);
+  }
+
+  // 15. Motorized Ragdoll Sweeper Machine (knocks standing players & ragdolls down so they stand back up)
+  {
+    const swX = 13.5;
+    const swZ = 0.0;
+    const swBaseY = 0.022;
+    const postRadius = 0.38;
+    const armLength = 2.85;
+    const armHeight = 0.72;
+    const armRadius = 0.11;
+
+    const sweeperGroup = new THREE.Group();
+    sweeperGroup.position.set(swX, swBaseY, swZ);
+    group.add(sweeperGroup);
+
+    const padRedMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xc22b2b,
+        roughness: 0.45,
+        metalness: 0.08,
+      })
+    );
+    const hazardRingMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xd9a82b,
+        roughness: 0.85,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      })
+    );
+
+    // Hazard perimeter ring on ground showing sweep reach
+    const hazardRing = new THREE.Mesh(
+      trackGeo(new THREE.RingGeometry(armLength - 0.14, armLength + 0.06, 40)),
+      hazardRingMat
+    );
+    hazardRing.rotation.x = -Math.PI / 2;
+    hazardRing.position.y = 0.008;
+    hazardRing.receiveShadow = true;
+    sweeperGroup.add(hazardRing);
+
+    // Heavy motor base & steel hub
+    const basePlate = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(0.56, 0.64, 0.14, 16)),
+      steelMat
+    );
+    basePlate.position.y = 0.07;
+    basePlate.castShadow = true;
+    basePlate.receiveShadow = true;
+    sweeperGroup.add(basePlate);
+
+    const turretBody = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(postRadius, postRadius + 0.06, 0.96, 16)),
+      steelMat
+    );
+    turretBody.position.y = 0.56;
+    turretBody.castShadow = true;
+    turretBody.receiveShadow = true;
+    sweeperGroup.add(turretBody);
+
+    const hazardBand = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(postRadius + 0.02, postRadius + 0.02, 0.14, 16)),
+      ladderRungMat
+    );
+    hazardBand.position.y = 0.34;
+    sweeperGroup.add(hazardBand);
+
+    colliders.push({
+      minX: swX - postRadius,
+      maxX: swX + postRadius,
+      minY: swBaseY,
+      maxY: swBaseY + 1.12,
+      minZ: swZ - postRadius,
+      maxZ: swZ + postRadius,
+      climbable: false,
+      surface: 'concrete',
+    });
+
+    // Rotating pivot holding the padded sweeper bar & counterweight
+    const armPivot = new THREE.Group();
+    armPivot.position.y = armHeight;
+    sweeperGroup.add(armPivot);
+
+    const rotorCap = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(postRadius + 0.05, postRadius + 0.05, 0.24, 16)),
+      ladderRungMat
+    );
+    rotorCap.castShadow = true;
+    armPivot.add(rotorCap);
+
+    // Steel core rod + padded red bumper bar along +X
+    const coreLength = armLength - 0.15;
+    const armCore = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(0.045, 0.045, coreLength, 10)),
+      steelMat
+    );
+    armCore.rotation.z = -Math.PI / 2;
+    armCore.position.x = coreLength * 0.5;
+    armCore.castShadow = true;
+    armPivot.add(armCore);
+
+    const padLen = armLength - postRadius - 0.22;
+    const armPad = new THREE.Mesh(
+      trackGeo(new THREE.CapsuleGeometry(armRadius, padLen, 6, 12)),
+      padRedMat
+    );
+    armPad.rotation.z = -Math.PI / 2;
+    armPad.position.x = postRadius + 0.16 + padLen * 0.5;
+    armPad.castShadow = true;
+    armPad.receiveShadow = true;
+    armPivot.add(armPad);
+
+    // Counterweight block on opposite -X side
+    const counterWeight = new THREE.Mesh(
+      trackGeo(new THREE.BoxGeometry(0.46, 0.24, 0.28)),
+      steelMat
+    );
+    counterWeight.position.x = -(postRadius + 0.25);
+    counterWeight.castShadow = true;
+    armPivot.add(counterWeight);
+
+    sweepers.push({
+      id: 'sweeper_machine_1',
+      x: swX,
+      baseY: swBaseY,
+      z: swZ,
+      postRadius,
+      armLength,
+      armHeight,
+      armRadius,
+      angle: 0,
+      angularSpeed: 1.95,
+      pivot: armPivot,
+      cooldown: 0,
+    });
+  }
+
   return {
     group,
     colliders,
     ladders,
     doors,
     dummies,
+    sweepers,
     getBaseSurfaceAt,
     dispose: () => {
       dummies.forEach((d) => d.dispose());

@@ -605,6 +605,13 @@ export class SanAndreasController {
       if (e.code === 'Space') e.preventDefault();
 
       if (!wasPressed) {
+        if (this.wasted) {
+          if ((e.code === 'Enter' || e.code === 'Space') && this.wastedTimer >= 0.5) {
+            this.resetPlayer();
+          }
+          return;
+        }
+
         if (isSprintCode(e.code)) {
           this.sprintHeld = true;
           if (
@@ -641,6 +648,16 @@ export class SanAndreasController {
 
         if (e.code === 'KeyR') {
           this.centerCameraBehindPlayer();
+        }
+
+        if (e.code === 'KeyG') {
+          if (
+            !this.ragdollEngine.playerState.active &&
+            !this.activeLadder &&
+            this.climbTimer <= 0
+          ) {
+            this.triggerManualRagdoll();
+          }
         }
       }
 
@@ -780,6 +797,11 @@ export class SanAndreasController {
         door.angle = 0;
         door.angularVel = 0;
         door.pivot.rotation.y = 0;
+      }
+    }
+    if (this.world?.sweepers) {
+      for (const sw of this.world.sweepers) {
+        sw.cooldown = 0;
       }
     }
     if (this.world?.dummies) {
@@ -1693,12 +1715,17 @@ export class SanAndreasController {
       this.recentDamageTimer = 0.85;
     }
 
-    this.wallSlamSide = ++this.climbCounter % 2 === 0 ? 1 : -1;
-    const reboundSpeed = THREE.MathUtils.clamp(impactSpeed * 0.48, 2.05, 3.25);
-    this.vel.set(nx * reboundSpeed, 0, nz * reboundSpeed);
-    this.wallSlamTimer = 0.82;
-    this.camImpactVel -= 3.2 + hitStrength * 1.6;
-    this.state = 'WALL_SLAM';
+    // Nudge minimally clear of the wall surface and slump straight down into GTA 5 Euphoria ragdoll
+    this.pos.x += nx * 0.03;
+    this.pos.z += nz * 0.03;
+    const reboundHoriz = THREE.MathUtils.clamp(impactSpeed * 0.14, 0.35, 0.68);
+    const fallVelX = nx * reboundHoriz;
+    const fallVelY = -0.35;
+    const fallVelZ = nz * reboundHoriz;
+
+    this.wallSlamTimer = 0;
+    this.camImpactVel -= 3.2 + hitStrength * 1.8;
+    this.startFallRagdoll(nx, nz, fallVelX, fallVelY, fallVelZ, true, true);
   }
 
   private tryFindClimbableLedge(fromAir: boolean): ClimbPlan | null {
@@ -1712,6 +1739,7 @@ export class SanAndreasController {
     let bestTop = -Infinity;
 
     for (const box of this.world.colliders) {
+      if (!box.climbable) continue;
       // Never climb or vault onto a platform the player is already standing on or above
       const alreadyOnBoxXZ =
         this.pos.x >= box.minX - (SUPPORT_RADIUS + 0.08) &&
@@ -1813,8 +1841,10 @@ export class SanAndreasController {
       const landX = edgeX + inX * 0.9;
       const landZ = edgeZ + inZ * 0.9;
       const farFloor = this.getFloorHeightUnderPlayer(landX, landZ, best.maxY, STEP_UP_MAX_GROUNDED);
+      const dropH = best.maxY - farFloor.y;
       if (
-        best.maxY - farFloor.y > 0.35 &&
+        dropH > 0.35 &&
+        dropH <= 2.4 &&
         this.hasOverheadClearance(landX, farFloor.y, landZ, STAND_HEIGHT)
       ) {
         const isLowVault = relTop <= 0.95;
@@ -2002,11 +2032,16 @@ export class SanAndreasController {
   }
 
   private isNearAnyLadder(): boolean {
+    const fwdX = Math.sin(this.currentRotation);
+    const fwdZ = Math.cos(this.currentRotation);
     for (const ladder of this.world.ladders) {
-      if (
-        Math.abs(this.pos.x - ladder.rungX) < 1.35 &&
-        Math.abs(this.pos.z - ladder.rungZ) < 1.35
-      ) {
+      if (this.pos.y < ladder.baseY + 0.3 || this.pos.y > ladder.topY + 0.15) continue;
+      const dx = this.pos.x - ladder.rungX;
+      const dz = this.pos.z - ladder.rungZ;
+      const outDist = dx * ladder.outX + dz * ladder.outZ;
+      const latDist = Math.abs(dx * -ladder.outZ + dz * ladder.outX);
+      const facingLadderDot = fwdX * -ladder.outX + fwdZ * -ladder.outZ;
+      if (outDist >= -0.15 && outDist <= 0.95 && latDist <= 0.55 && facingLadderDot > 0.05) {
         return true;
       }
     }
@@ -2019,7 +2054,8 @@ export class SanAndreasController {
     fallVelX = this.vel.x,
     fallVelY = this.vel.y,
     fallVelZ = this.vel.z,
-    damageAlreadyApplied = false
+    damageAlreadyApplied = false,
+    wallSlam = false
   ): void {
     this.ragdollEngine.startPlayerFall(
       this.playerRagdoll,
@@ -2032,7 +2068,8 @@ export class SanAndreasController {
       fallVelY,
       fallVelZ,
       this.wasted,
-      damageAlreadyApplied
+      damageAlreadyApplied,
+      wallSlam
     );
 
     this.grounded = false;
@@ -2045,11 +2082,31 @@ export class SanAndreasController {
     this.state = 'RAGDOLL_FALL';
   }
 
+  private triggerManualRagdoll(): void {
+    this.cancelCombatState();
+    this.wallSlamTimer = 0;
+    this.skidTimer = 0;
+    this.jumpLaunchPending = false;
+    this.jumpQueued = false;
+    this.spaceMountQueued = false;
+    const fwdX = Math.sin(this.currentRotation);
+    const fwdZ = Math.cos(this.currentRotation);
+    const hSpd = Math.hypot(this.vel.x, this.vel.z);
+    const dirX = hSpd > 0.2 ? this.vel.x / hSpd : fwdX;
+    const dirZ = hSpd > 0.2 ? this.vel.z / hSpd : fwdZ;
+    const diveBoost = hSpd > 0.8 ? 1.25 : 0.35;
+    const fallVx = this.vel.x * 0.85 + dirX * diveBoost;
+    const fallVy = this.grounded ? 0.35 : this.vel.y;
+    const fallVz = this.vel.z * 0.85 + dirZ * diveBoost;
+    this.sprintMeter = 0;
+    this.startFallRagdoll(dirX, dirZ, fallVx, fallVy, fallVz, false);
+  }
+
   private applyFallDamage(impactSpeed: number, surface: SurfaceType = this.currentSurface): void {
     if (impactSpeed <= FALL_SAFE_SPEED || this.wasted) return;
     const phys = getPhysiqueModifiers(this.settings.muscle, this.settings.fat);
     const vSafeSq = FALL_SAFE_SPEED * FALL_SAFE_SPEED;
-    const vLethalSq = 20.8 * 20.8;
+    const vLethalSq = 21.8 * 21.8;
     const energyRatio = Math.max(0, (impactSpeed * impactSpeed - vSafeSq) / (vLethalSq - vSafeSq));
     const surfaceMult = surface === 'grass' ? 0.82 : surface === 'wood' ? 0.9 : 1.0;
     const baseDmg = Math.pow(energyRatio, 1.12) * 100.0 * surfaceMult;
@@ -2059,7 +2116,10 @@ export class SanAndreasController {
     this.recentDamageTimer = 0.85;
     if (this.health <= 0) {
       this.wasted = true;
-      this.wastedTimer = 2.4;
+      this.wastedTimer = 0;
+      if (document.pointerLockElement === this.renderer.domElement) {
+        document.exitPointerLock?.();
+      }
     }
   }
 
@@ -2154,13 +2214,14 @@ export class SanAndreasController {
       const facingLadderDot = fwdX * -ladder.outX + fwdZ * -ladder.outZ;
 
       if (
-        this.pos.y >= ladder.baseY - 0.18 &&
+        this.pos.y >= ladder.baseY + 0.45 &&
         this.pos.y <= ladder.topY + 0.04 &&
         (this.pos.y <= ladder.topY - 0.18 || this.vel.y <= 0.8) &&
-        outDist >= -0.08 &&
-        outDist <= 0.88 &&
-        latDist <= 0.46 &&
-        facingLadderDot > -0.25
+        this.vel.y >= -15.5 &&
+        outDist >= -0.06 &&
+        outDist <= 0.86 &&
+        latDist <= 0.44 &&
+        facingLadderDot > 0.15
       ) {
         this.startAirCatchLadder(ladder, latSigned);
         return ladder;
@@ -2216,9 +2277,10 @@ export class SanAndreasController {
         return ladder;
       }
 
-      // 2) Top deck center opening only (not wing railings) -> smoothly transition onto top rungs
+      // 2) Top deck center opening only (not wing railings, and not while running/sprinting to leap off)
       if (
         this.grounded &&
+        this.lastResolvedSpeed < 2.6 &&
         Math.abs(this.pos.y - ladder.topY) <= 0.18 &&
         outDist >= -0.78 &&
         outDist <= 0.02 &&
@@ -2335,6 +2397,16 @@ export class SanAndreasController {
 
     this.physics.stepWorld(dt);
 
+    if (this.wasted) {
+      this.wastedTimer += dt;
+      if (!this.ragdollEngine.playerState.active) {
+        const moveLen = Math.hypot(this.vel.x, this.vel.z);
+        const dirX = moveLen > 0.15 ? this.vel.x / moveLen : Math.sin(this.currentRotation);
+        const dirZ = moveLen > 0.15 ? this.vel.z / moveLen : Math.cos(this.currentRotation);
+        this.startFallRagdoll(dirX, dirZ, this.vel.x, this.vel.y, this.vel.z, true);
+      }
+    }
+
     // 0. Heavy GTA-Style 11-Segment Articulated Rigid-Body Ragdoll & Floor Get-Up
     if (this.ragdollEngine.playerState.active) {
       this.cancelCombatState();
@@ -2342,7 +2414,6 @@ export class SanAndreasController {
         currentRotation: this.currentRotation,
         surface: this.currentSurface,
         grounded: this.grounded,
-        wastedTimer: this.wastedTimer,
       };
       const ragResult = this.ragdollEngine.stepPlayerFall(
         this.playerRagdoll,
@@ -2361,9 +2432,6 @@ export class SanAndreasController {
           onFloorImpact: (x, floorY, z, slapScale) => {
             this.spawnFloorImpact(x, floorY, z, slapScale);
             this.camImpactVel -= slapScale * 3.2;
-          },
-          onWastedTimeout: () => {
-            this.resetPlayer();
           },
           onRecovered: (pelvisX, floorY, pelvisZ, recoveredYaw) => {
             this.currentRotation = recoveredYaw;
@@ -2387,9 +2455,6 @@ export class SanAndreasController {
         }
       );
 
-      if (ragResult === 'WASTED_RESET') {
-        return;
-      }
       this.currentSurface = ragRef.surface;
       if (ragResult === 'RECOVERED') {
         return;
@@ -2397,10 +2462,24 @@ export class SanAndreasController {
 
       this.currentRotation = ragRef.currentRotation;
       this.grounded = ragRef.grounded;
-      this.wastedTimer = ragRef.wastedTimer;
       this.state = 'RAGDOLL_FALL';
       this.jumpQueued = false;
       return;
+    }
+
+    // 0a. Rotating Ragdoll Sweeper Machine Impact Check
+    if (!this.activeLadder && this.climbTimer <= 0) {
+      const activeH = this.crouching ? CROUCH_HEIGHT : STAND_HEIGHT;
+      const swHit = this.physics.checkPlayerSweeperHit(this.pos, this.vel, activeH);
+      if (swHit) {
+        this.cancelCombatState();
+        this.sprintMeter = 0;
+        this.moveBlendRatio = 0;
+        this.spawnFloorImpact(swHit.contactX, swHit.contactY, swHit.contactZ, swHit.strength);
+        this.camImpactVel -= 2.8 + swHit.strength * 1.4;
+        this.startFallRagdoll(swHit.dirX, swHit.dirZ, swHit.velX, swHit.velY, swHit.velZ, false);
+        return;
+      }
     }
 
     // 0b. Active Precision Ladder Climbing (smooth mount + climb + smooth deck step-off)
@@ -2719,6 +2798,7 @@ export class SanAndreasController {
     let wallBlockNx = 0;
     let wallBlockNz = 0;
     let wallBlockMaxBoxY = 0;
+    let wallBlockMinBoxY = 0;
     if (
       this.grounded &&
       hasMoveInput &&
@@ -2738,6 +2818,7 @@ export class SanAndreasController {
       wallBlockNx = blockInfo.nx;
       wallBlockNz = blockInfo.nz;
       wallBlockMaxBoxY = blockInfo.maxBoxY;
+      wallBlockMinBoxY = blockInfo.minBoxY;
       if (blockInfo.blockedHeadOn) {
         blockedAgainstWall = true;
       } else if (blockInfo.hasContact) {
@@ -2762,6 +2843,7 @@ export class SanAndreasController {
               wallBlockNx = secondCheck.nx;
               wallBlockNz = secondCheck.nz;
               wallBlockMaxBoxY = secondCheck.maxBoxY;
+              wallBlockMinBoxY = secondCheck.minBoxY;
             }
           } else {
             blockedAgainstWall = true;
@@ -3018,7 +3100,8 @@ export class SanAndreasController {
       !movingBackward &&
       preImpactSprintMeter > 5.0 &&
       preImpactSpeed >= 2.75 &&
-      wallBlockMaxBoxY > this.pos.y + 0.55
+      wallBlockMaxBoxY >= this.pos.y + 1.62 &&
+      wallBlockMinBoxY <= this.pos.y + 1.48
     ) {
       this.triggerWallSlam(wallBlockNx, wallBlockNz, preImpactSpeed);
       return;
@@ -3464,12 +3547,12 @@ export class SanAndreasController {
     this.lastResolvedSpeed = effectiveSpeed;
 
     const dropFloor = this.getFloorHeightUnderPlayer(this.pos.x, this.pos.z, this.pos.y, 0.02);
-    // GTA-style high-altitude freefall ragdoll when dropping steeply off towers (> ~5.2m drop, away from ladders)
+    // GTA-style high-altitude freefall ragdoll when dropping steeply off towers (> ~4.8m drop, unless lining up a ladder catch)
     if (
       !this.grounded &&
-      this.vel.y <= -14.6 &&
-      this.airborneTime > 0.72 &&
-      this.pos.y - dropFloor.y > 2.2 &&
+      this.vel.y <= -13.6 &&
+      this.airborneTime > 0.68 &&
+      this.pos.y - dropFloor.y > 2.0 &&
       !this.isNearAnyLadder()
     ) {
       const moveLen = Math.hypot(this.vel.x, this.vel.z);

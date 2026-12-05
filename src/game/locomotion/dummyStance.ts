@@ -11,10 +11,10 @@ import { HUMANOID_BONE_SPEC } from './spec';
  */
 export class HumanDummyBoxingStance {
   private readonly joints: PlayerJoints;
-  private readonly homeX: number;
-  private readonly baseY: number;
-  private readonly homeZ: number;
-  private readonly yaw: number;
+  private homeX: number;
+  private baseY: number;
+  private homeZ: number;
+  private yaw: number;
   private readonly colliders: WorldBoxCollider[];
 
   private clock = 0;
@@ -122,7 +122,25 @@ export class HumanDummyBoxingStance {
     this.upPop = 0;
     this.upPopVel = 0;
     this.comboHeat = 0;
+    this.hurtHoldTimer = 0;
+    this.hurtZone = 'none';
+    this.liverDowned = false;
+    this.liverFallProgress = 0;
 
+    this.restoreRestOffsets();
+    this.applyPose();
+  }
+
+  public setHomePosition(x: number, baseY: number, z: number, yaw: number): void {
+    this.homeX = x;
+    this.baseY = baseY;
+    this.homeZ = z;
+    this.yaw = yaw;
+    this.staggerX = 0;
+    this.staggerZ = 0;
+    this.staggerVelX = 0;
+    this.staggerVelZ = 0;
+    this.staggerHoldTimer = 0;
     this.restoreRestOffsets();
     this.applyPose();
   }

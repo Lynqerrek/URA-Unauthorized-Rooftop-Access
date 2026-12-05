@@ -41,7 +41,7 @@ const STATE_LABELS: Record<MovementState, string> = {
   LADDER_CLIMB: 'Ladder Climb',
   LAND_HARD: 'Hard Landing',
   WALL_SLAM: 'Wall Impact',
-  RAGDOLL_FALL: 'Edge Slip (Ragdoll)',
+  RAGDOLL_FALL: 'Ragdoll',
 };
 
 function getDirectionSuffix(moveFwd: number, moveLeft: number): string {
@@ -227,10 +227,13 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           <button
             type="button"
             onClick={onResetPlayer}
-            className="rounded border border-white/20 bg-white/10 px-4 py-1 text-xs font-medium text-stone-100 hover:bg-white/20 focus-visible:outline-2 focus-visible:outline-[#c93434]"
+            className="rounded border border-white/20 bg-white/10 px-5 py-1.5 text-xs font-medium text-stone-100 hover:bg-white/20 focus-visible:outline-2 focus-visible:outline-[#c93434]"
           >
-            Respawn Now
+            Respawn
           </button>
+          <span className="text-[11px] text-stone-400">
+            Click Respawn or press Enter / Space
+          </span>
         </div>
       )}
 
@@ -297,6 +300,10 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               <div>
                 <span className="font-mono-tabular text-[#7ce07d]">Hold RMB + LMB</span>
                 <span className="text-stone-400"> · Boxing Guard & Punch (Ground)</span>
+              </div>
+              <div>
+                <span className="font-mono-tabular text-[#7ce07d]">G</span>
+                <span className="text-stone-400"> · Ragdoll / Stand Up</span>
               </div>
             </div>
           </div>

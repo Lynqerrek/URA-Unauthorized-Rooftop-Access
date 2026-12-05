@@ -163,3 +163,18 @@ export interface FightingDummy {
   dispose: () => void;
 }
 
+export interface WorldSweeper {
+  id: string;
+  x: number;
+  baseY: number;
+  z: number;
+  postRadius: number;
+  armLength: number;
+  armHeight: number;
+  armRadius: number;
+  angle: number;
+  angularSpeed: number;
+  pivot: THREE.Group;
+  cooldown: number;
+}
+

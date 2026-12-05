@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { FightingDummy, SurfaceType, SwingingDoor, WorldBoxCollider } from './types';
+import { FightingDummy, SurfaceType, SwingingDoor, WorldBoxCollider, WorldSweeper } from './types';
 
 export const PHYSICS_CONSTANTS = {
   PLAYER_RADIUS: 0.26,
@@ -22,7 +22,20 @@ export interface PhysicsWorldData {
   colliders: WorldBoxCollider[];
   doors: SwingingDoor[];
   dummies: FightingDummy[];
+  sweepers?: WorldSweeper[];
   getBaseSurfaceAt: (x: number, z: number) => SurfaceType;
+}
+
+export interface SweeperHitResult {
+  dirX: number;
+  dirZ: number;
+  velX: number;
+  velY: number;
+  velZ: number;
+  contactX: number;
+  contactY: number;
+  contactZ: number;
+  strength: number;
 }
 
 export interface WallBlockInfo {
@@ -31,6 +44,7 @@ export interface WallBlockInfo {
   nx: number;
   nz: number;
   maxBoxY: number;
+  minBoxY: number;
 }
 
 export interface WallCollisionHit {
@@ -40,6 +54,7 @@ export interface WallCollisionHit {
   inwardSpeed: number;
   dirDot: number;
   maxBoxY: number;
+  minBoxY: number;
 }
 
 export interface DoorCollisionOptions {
@@ -147,6 +162,7 @@ export class PhysicsEngine {
     nx: 0,
     nz: 0,
     maxBoxY: 0,
+    minBoxY: 0,
   };
 
   private readonly wallCollisionHit: WallCollisionHit = {
@@ -156,6 +172,7 @@ export class PhysicsEngine {
     inwardSpeed: 0,
     dirDot: 0,
     maxBoxY: 0,
+    minBoxY: 0,
   };
 
   constructor(world: PhysicsWorldData) {
@@ -283,13 +300,18 @@ export class PhysicsEngine {
             if (dot < 0) {
               const vLen = Math.hypot(vel.x, vel.z);
               const dirDot = vLen > 1e-4 ? dot / vLen : -1;
-              if (-dot > this.wallCollisionHit.inwardSpeed && box.maxY > pos.y + 0.55) {
+              if (
+                -dot > this.wallCollisionHit.inwardSpeed &&
+                box.maxY >= pos.y + 1.62 &&
+                box.minY <= pos.y + 1.48
+              ) {
                 this.wallCollisionHit.hit = true;
                 this.wallCollisionHit.nx = nx;
                 this.wallCollisionHit.nz = nz;
                 this.wallCollisionHit.inwardSpeed = -dot;
                 this.wallCollisionHit.dirDot = dirDot;
                 this.wallCollisionHit.maxBoxY = box.maxY;
+                this.wallCollisionHit.minBoxY = box.minY;
               }
               vel.x -= (1 + bounceFactor) * dot * nx;
               vel.z -= (1 + bounceFactor) * dot * nz;
@@ -321,7 +343,12 @@ export class PhysicsEngine {
               if (vel.z < 0) vel.z *= -bounceFactor;
             }
             const dot = vel.x * nx + vel.z * nz;
-            if (dot < 0 && -dot > this.wallCollisionHit.inwardSpeed && box.maxY > pos.y + 0.55) {
+            if (
+              dot < 0 &&
+              -dot > this.wallCollisionHit.inwardSpeed &&
+              box.maxY >= pos.y + 1.62 &&
+              box.minY <= pos.y + 1.48
+            ) {
               const vLen = Math.hypot(vel.x, vel.z);
               this.wallCollisionHit.hit = true;
               this.wallCollisionHit.nx = nx;
@@ -329,6 +356,7 @@ export class PhysicsEngine {
               this.wallCollisionHit.inwardSpeed = -dot;
               this.wallCollisionHit.dirDot = vLen > 1e-4 ? dot / vLen : -1;
               this.wallCollisionHit.maxBoxY = box.maxY;
+              this.wallCollisionHit.minBoxY = box.minY;
             }
           }
         }
@@ -391,8 +419,120 @@ export class PhysicsEngine {
     }
   }
 
+  public stepSweepers(dt: number): void {
+    const sweepers = this.world.sweepers;
+    if (!sweepers || sweepers.length === 0) return;
+
+    for (const sw of sweepers) {
+      sw.angle += sw.angularSpeed * dt;
+      if (sw.angle > Math.PI * 2) sw.angle -= Math.PI * 2;
+      else if (sw.angle < -Math.PI * 2) sw.angle += Math.PI * 2;
+      sw.pivot.rotation.y = sw.angle;
+      if (sw.cooldown > 0) {
+        sw.cooldown = Math.max(0, sw.cooldown - dt);
+      }
+
+      // Check spinning sweeper arm against articulated dummies (such as Standing Ragdoll)
+      const armDirX = Math.cos(sw.angle);
+      const armDirZ = -Math.sin(sw.angle);
+      const armY = sw.baseY + sw.armHeight;
+
+      for (const dummy of this.world.dummies) {
+        if (dummy.health <= 0 || !dummy.applyHitImpulse) continue;
+        if (dummy.baseY + dummy.height < armY - sw.armRadius || dummy.baseY > armY + sw.armRadius) {
+          continue;
+        }
+        const relX = dummy.x - sw.x;
+        const relZ = dummy.z - sw.z;
+        const proj = THREE.MathUtils.clamp(relX * armDirX + relZ * armDirZ, sw.postRadius, sw.armLength);
+        const cx = sw.x + armDirX * proj;
+        const cz = sw.z + armDirZ * proj;
+        const dist = Math.hypot(dummy.x - cx, dummy.z - cz);
+        if (dist < dummy.radius + sw.armRadius) {
+          const tanSign = sw.angularSpeed >= 0 ? 1 : -1;
+          const tanX = -Math.sin(sw.angle) * tanSign;
+          const tanZ = -Math.cos(sw.angle) * tanSign;
+          const tipSpeed = Math.abs(sw.angularSpeed) * proj;
+          const hitStrength = THREE.MathUtils.clamp(tipSpeed * 1.15, 2.2, 6.2);
+          dummy.applyHitImpulse(tanX * hitStrength, tanZ * hitStrength, hitStrength, false, 0.8, undefined);
+        }
+      }
+    }
+  }
+
+  public checkPlayerSweeperHit(
+    pos: THREE.Vector3,
+    vel: THREE.Vector3,
+    height: number
+  ): SweeperHitResult | null {
+    const sweepers = this.world.sweepers;
+    if (!sweepers || sweepers.length === 0) return null;
+
+    for (const sw of sweepers) {
+      if (sw.cooldown > 0) continue;
+      const armY = sw.baseY + sw.armHeight;
+      if (pos.y + height < armY - sw.armRadius || pos.y > armY + sw.armRadius) {
+        continue;
+      }
+
+      const armDirX = Math.cos(sw.angle);
+      const armDirZ = -Math.sin(sw.angle);
+      const relX = pos.x - sw.x;
+      const relZ = pos.z - sw.z;
+      const proj = THREE.MathUtils.clamp(
+        relX * armDirX + relZ * armDirZ,
+        sw.postRadius * 0.85,
+        sw.armLength
+      );
+      const cx = sw.x + armDirX * proj;
+      const cz = sw.z + armDirZ * proj;
+      const dx = pos.x - cx;
+      const dz = pos.z - cz;
+      const dist = Math.hypot(dx, dz);
+      const hitDist = PHYSICS_CONSTANTS.PLAYER_RADIUS + sw.armRadius;
+
+      if (dist < hitDist) {
+        sw.cooldown = 0.85;
+        const tanSign = sw.angularSpeed >= 0 ? 1 : -1;
+        const tanX = -Math.sin(sw.angle) * tanSign;
+        const tanZ = -Math.cos(sw.angle) * tanSign;
+        const outLen = Math.hypot(dx, dz);
+        const outX = outLen > 1e-4 ? dx / outLen : tanX;
+        const outZ = outLen > 1e-4 ? dz / outLen : tanZ;
+
+        const dirX = tanX * 0.82 + outX * 0.18;
+        const dirZ = tanZ * 0.82 + outZ * 0.18;
+        const dLen = Math.hypot(dirX, dirZ) || 1;
+        const nx = dirX / dLen;
+        const nz = dirZ / dLen;
+
+        const armSpeed = Math.abs(sw.angularSpeed) * proj;
+        const launchHoriz = THREE.MathUtils.clamp(armSpeed * 0.88, 2.2, 5.2);
+
+        // Nudge slightly out of bar cylinder before entering ragdoll
+        const push = hitDist - dist + 0.04;
+        pos.x += outX * push;
+        pos.z += outZ * push;
+
+        return {
+          dirX: nx,
+          dirZ: nz,
+          velX: nx * launchHoriz + vel.x * 0.2,
+          velY: THREE.MathUtils.clamp(armSpeed * 0.24, 0.75, 1.8),
+          velZ: nz * launchHoriz + vel.z * 0.2,
+          contactX: cx,
+          contactY: armY,
+          contactZ: cz,
+          strength: THREE.MathUtils.clamp(armSpeed / 4.2, 0.6, 1.35),
+        };
+      }
+    }
+    return null;
+  }
+
   public stepWorld(dt: number): void {
     this.stepDoors(dt);
+    this.stepSweepers(dt);
     this.stepDummies(dt);
   }
 
@@ -420,9 +560,13 @@ export class PhysicsEngine {
 
         const dot = vel.x * nx + vel.z * nz;
         if (dot < 0) {
-          const bump = Math.min(2.8, -dot * 0.48);
+          const isSprintBump = -dot > 3.5;
+          const bump = isSprintBump
+            ? Math.min(5.2, -dot * 0.78)
+            : Math.min(2.8, -dot * 0.48);
           if (dummy.applyHitImpulse) {
-            dummy.applyHitImpulse(-nx * bump, -nz * bump, bump * 0.65, false, 0, undefined);
+            const strengthScale = dummy.kind === 'human' && dummy.infiniteHealth ? 1.15 : 0.65;
+            dummy.applyHitImpulse(-nx * bump, -nz * bump, bump * strengthScale, false, 0, undefined);
           } else {
             dummy.tiltVelX += -nx * bump;
             dummy.tiltVelZ += -nz * bump;
@@ -708,6 +852,7 @@ export class PhysicsEngine {
     let bestNx = 0;
     let bestNz = 0;
     let bestMaxY = 0;
+    let bestMinY = 0;
     let hasContact = false;
 
     for (const box of this.world.colliders) {
@@ -748,6 +893,7 @@ export class PhysicsEngine {
             bestNx = nx;
             bestNz = nz;
             bestMaxY = box.maxY;
+            bestMinY = box.minY;
           }
         }
       }
@@ -758,6 +904,7 @@ export class PhysicsEngine {
     this.wallBlockOut.nx = bestNx;
     this.wallBlockOut.nz = bestNz;
     this.wallBlockOut.maxBoxY = bestMaxY;
+    this.wallBlockOut.minBoxY = bestMinY;
     return this.wallBlockOut;
   }
 
@@ -959,14 +1106,27 @@ export class PhysicsEngine {
       this.resolveCeilingCollisions(pos, vel, activeHeight);
 
       // Resolve vertical support BEFORE horizontal box push-out so landing never sinks below a deck/pad and ejects sideways
+      const preHorizVelY = vel.y;
+      let snappedInSubstep = false;
       floor = this.getFloorHeightUnder(pos.x, pos.z, Math.max(preY, pos.y), stepAllowance);
       if ((wasGrounded || vel.y <= 0) && pos.y <= floor.y + (wasGrounded ? 0.08 : 0.0)) {
         pos.y = floor.y;
         vel.y = 0;
-        landedInStep = true;
+        snappedInSubstep = true;
       }
 
       this.resolveHorizontalCollisions(pos, vel, activeHeight, stepAllowance, 0, preX, preZ);
+
+      // If horizontal collision pushed a falling player off a wall/trunk edge into open air, restore downward fall speed
+      if (snappedInSubstep) {
+        const postHorizFloor = this.getFloorHeightUnder(pos.x, pos.z, pos.y, stepAllowance);
+        if (pos.y <= postHorizFloor.y + (wasGrounded ? 0.08 : 0.03)) {
+          landedInStep = true;
+        } else {
+          vel.y = preHorizVelY;
+        }
+      }
+
       const barge = this.resolveDoorCollisions(pos, vel, params.currentRotation, activeHeight, {
         allowPush: true,
         allowHandPush: true,
@@ -995,7 +1155,8 @@ export class PhysicsEngine {
       this.wallCollisionHit.hit &&
       this.wallCollisionHit.inwardSpeed >= 2.75 &&
       this.wallCollisionHit.dirDot < -0.68 &&
-      this.wallCollisionHit.maxBoxY > pos.y + 0.55
+      this.wallCollisionHit.maxBoxY >= pos.y + 1.62 &&
+      this.wallCollisionHit.minBoxY <= pos.y + 1.48
     ) {
       return {
         wallSlamHit: {
@@ -1023,10 +1184,11 @@ export class PhysicsEngine {
       pos.y > floor.y &&
       pos.y - floor.y <= PHYSICS_CONSTANTS.STEP_DOWN_MAX_GROUNDED;
 
-    const supported =
-      landedInStep ||
-      steppedDown ||
-      ((wasGrounded || vel.y <= 0) && pos.y <= floor.y + (wasGrounded ? 0.08 : 0.0));
+    const finalOnFloor =
+      (wasGrounded || vel.y <= 0.15) &&
+      pos.y <= floor.y + (wasGrounded ? 0.08 : 0.02);
+
+    const supported = (landedInStep && finalOnFloor) || steppedDown || finalOnFloor;
 
     return {
       wallSlamHit: null,

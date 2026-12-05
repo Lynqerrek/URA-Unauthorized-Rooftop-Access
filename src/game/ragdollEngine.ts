@@ -5,14 +5,16 @@ import { HUMANOID_BONE_SPEC } from './locomotion/spec';
 
 export type GroundHeightSampler = (x: number, z: number, refY: number) => number;
 export type BaseGroundHeightSampler = (x: number, z: number) => number;
-export type ActiveRagdollMode = 'CALM' | 'REACTION' | 'LIMP' | 'GET_UP';
+export type ActiveRagdollMode = 'CALM' | 'ACTIVE_STAND' | 'REACTION' | 'LIMP' | 'GET_UP';
 
 export const RAGDOLL_RECOVER_DURATION = 1.95;
 
 export interface ActiveRagdollOptions {
   startCalm?: boolean;
+  startMode?: ActiveRagdollMode;
   autoCalmWhenSettled?: boolean;
   autoGetUp?: boolean;
+  returnToActiveStandAfterGetUp?: boolean;
   syncRootToWorldZero?: boolean;
   baseGroundSampler?: BaseGroundHeightSampler;
 }
@@ -62,9 +64,9 @@ const BONE_DIM = {
   SOLE_HEIGHT: 0.075,
 } as const;
 
-const GRAVITY = 21.5;
-const MAX_LIN_SPEED = 13.5;
-const MAX_ANG_SPEED = 6.8;
+const GRAVITY = 20.0;
+const MAX_LIN_SPEED = 55.0;
+const MAX_ANG_SPEED = 8.5;
 
 function normalizeAngleRad(a: number): number {
   while (a > Math.PI) a -= Math.PI * 2;
@@ -114,12 +116,19 @@ export class ActiveHumanoidRagdoll {
   private limpAirTime = 0;
   private anyGroundTouched = false;
   private impactStunTimer = 0;
+  private postStunTimer = 0;
   private getUpTimer = 0;
-  private readonly getUpDuration = 1.05;
+  private readonly getUpDuration = 1.25;
   private getUpFinishedFlag = false;
   private currentYaw: number;
   private impactPeakSpeed = 0;
+  private airbornePeakSpeed = 0;
+  private flailSeed = 0;
   private lastGroundCheckY = 0.022;
+  private returnToActiveStand = false;
+  private standAnchorX: number;
+  private standAnchorZ: number;
+  private activeStandClock = 0;
 
   // Pre-allocated zero-GC scratch math
   private readonly _v1 = new THREE.Vector3();
@@ -232,7 +241,26 @@ export class ActiveHumanoidRagdoll {
     }
 
     this.refreshDynamicOffsetsFromRig();
-    this.mode = options?.startCalm === false ? 'LIMP' : 'CALM';
+    this.returnToActiveStand =
+      options?.returnToActiveStandAfterGetUp ?? options?.startMode === 'ACTIVE_STAND';
+    this.standAnchorX = spawnX;
+    this.standAnchorZ = spawnZ;
+
+    if (options?.startMode === 'ACTIVE_STAND') {
+      this.joints.root.position.set(0, 0, 0);
+      this.joints.root.rotation.set(0, 0, 0);
+      this.joints.root.quaternion.identity();
+      this.joints.rollPivot.position.set(0, 0, 0);
+      this.joints.rollPivot.rotation.set(0, 0, 0);
+      this.joints.rollPivot.quaternion.identity();
+      this.snapBodiesToIdleStand(spawnX, spawnZ, spawnYaw);
+      this.mode = 'ACTIVE_STAND';
+      this.anyGroundTouched = true;
+      this.cacheNearbyColliders();
+      this.syncBonesToRig();
+    } else {
+      this.mode = options?.startCalm === false ? 'LIMP' : 'CALM';
+    }
   }
 
   private refreshDynamicOffsetsFromRig(): void {
@@ -253,22 +281,40 @@ export class ActiveHumanoidRagdoll {
   }
 
   public reset(): void {
-    this.mode = 'CALM';
     this.limpTimer = 0;
     this.limpSettleTimer = 0;
     this.limpAirTime = 0;
-    this.anyGroundTouched = false;
+    this.anyGroundTouched = this.returnToActiveStand;
     this.impactStunTimer = 0;
+    this.postStunTimer = 0;
     this.getUpTimer = 0;
     this.getUpFinishedFlag = false;
     this.impactPeakSpeed = 0;
+    this.airbornePeakSpeed = 0;
+    this.flailSeed = 0;
     this.currentYaw = this.spawnYaw;
+    this.standAnchorX = this.spawnX;
+    this.standAnchorZ = this.spawnZ;
     for (let i = 0; i < SEG_COUNT; i++) {
       this.bodies[i].vel.set(0, 0, 0);
       this.bodies[i].angVel.set(0, 0, 0);
       this.bodies[i].quat.identity();
       this.bodies[i].prevQuat.identity();
       this.bodies[i].touchedGround = false;
+    }
+    if (this.returnToActiveStand) {
+      this.joints.root.position.set(0, 0, 0);
+      this.joints.root.rotation.set(0, 0, 0);
+      this.joints.root.quaternion.identity();
+      this.joints.rollPivot.position.set(0, 0, 0);
+      this.joints.rollPivot.rotation.set(0, 0, 0);
+      this.joints.rollPivot.quaternion.identity();
+      this.snapBodiesToIdleStand(this.spawnX, this.spawnZ, this.spawnYaw);
+      this.mode = 'ACTIVE_STAND';
+      this.cacheNearbyColliders();
+      this.syncBonesToRig();
+    } else {
+      this.mode = 'CALM';
     }
   }
 
@@ -283,7 +329,8 @@ export class ActiveHumanoidRagdoll {
     slipDirX: number,
     slipDirZ: number,
     yaw: number,
-    allowAutoGetUp: boolean
+    allowAutoGetUp: boolean,
+    wallSlam = false
   ): void {
     const j = this.joints;
     j.root.updateMatrixWorld(true);
@@ -331,9 +378,9 @@ export class ActiveHumanoidRagdoll {
     const sideX = -dz;
     const sideZ = dx;
 
-    const baseVx = THREE.MathUtils.clamp(fallVelX, -6.5, 6.5);
-    const baseVy = THREE.MathUtils.clamp(fallVelY, -18.0, 2.0);
-    const baseVz = THREE.MathUtils.clamp(fallVelZ, -6.5, 6.5);
+    const baseVx = THREE.MathUtils.clamp(fallVelX, -10.5, 10.5);
+    const baseVy = THREE.MathUtils.clamp(fallVelY, -55.0, 4.0);
+    const baseVz = THREE.MathUtils.clamp(fallVelZ, -10.5, 10.5);
 
     for (let i = 0; i < SEG_COUNT; i++) {
       const b = this.bodies[i];
@@ -343,46 +390,83 @@ export class ActiveHumanoidRagdoll {
       b.touchedGround = false;
     }
 
-    // Controlled natural GTA collapse torque (forward/sideways stumble fold, NOT wild spin)
     const pelFloor = this.sampleGround(
       this.bodies[SEG.PELVIS].pos.x,
       this.bodies[SEG.PELVIS].pos.z,
       this.bodies[SEG.PELVIS].pos.y + 0.5
     );
     const nearFloor = this.bodies[SEG.PELVIS].pos.y - pelFloor < 1.25;
-    const pitchAxisX = sideX; // right-hand rule around +left (+side) pitches forward toward (dx, dz)!
-    const pitchAxisZ = sideZ;
+    const asymSign =
+      Math.sin(yaw * 17.3 + this.bodies[SEG.PELVIS].pos.x * 5.1 + this.bodies[SEG.PELVIS].pos.z * 3.7) >= 0
+        ? 1
+        : -1;
+    // Right-hand pitch axes relative to (dx, dz):
+    // tipTowardDir = (+dz, 0, -dx) tips +Y toward (+dx, +dz)
+    // tipOppositeDir = (-dz, 0, +dx) tips +Y toward (-dx, -dz)
+    const tipTowardX = dz;
+    const tipTowardZ = -dx;
+    const tipOppX = -dz;
+    const tipOppZ = dx;
 
-    if (nearFloor) {
-      // Floor-impact stumble fold: buckle knees forward and pitch torso cleanly onto side/chest
-      this.bodies[SEG.PELVIS].vel.y = Math.max(-2.6, baseVy * 0.25);
-      this.bodies[SEG.CHEST].vel.x += dx * 1.15 + sideX * 0.32;
-      this.bodies[SEG.CHEST].vel.z += dz * 1.15 + sideZ * 0.32;
-      this.bodies[SEG.HEAD].vel.x += dx * 1.35 + sideX * 0.42;
-      this.bodies[SEG.HEAD].vel.z += dz * 1.35 + sideZ * 0.42;
-      this.bodies[SEG.CHEST].angVel.set(pitchAxisX * 2.2, 0.35, pitchAxisZ * 2.2);
-      this.bodies[SEG.L_THIGH].angVel.set(-pitchAxisX * 2.6, 0, -pitchAxisZ * 2.6);
-      this.bodies[SEG.R_THIGH].angVel.set(-pitchAxisX * 2.2, 0, -pitchAxisZ * 2.2);
-      this.bodies[SEG.L_SHIN].angVel.set(pitchAxisX * 3.4, 0, pitchAxisZ * 3.4);
-      this.bodies[SEG.R_SHIN].angVel.set(pitchAxisX * 3.0, 0, pitchAxisZ * 3.0);
+    if (wallSlam) {
+      // GTA 5 wall-slam crumple: minimal backward rebound off wall, knees buckle straight down & torso/head absorb shock
+      this.bodies[SEG.PELVIS].vel.set(baseVx * 0.45, -0.55, baseVz * 0.45);
+      this.bodies[SEG.CHEST].vel.set(
+        baseVx * 0.65 + dx * 0.38 + sideX * asymSign * 0.24,
+        -0.28,
+        baseVz * 0.65 + dz * 0.38 + sideZ * asymSign * 0.24
+      );
+      this.bodies[SEG.HEAD].vel.set(
+        baseVx * 0.72 + dx * 0.56 + sideX * asymSign * 0.30,
+        -0.15,
+        baseVz * 0.72 + dz * 0.56 + sideZ * asymSign * 0.30
+      );
+      this.bodies[SEG.PELVIS].angVel.set(tipOppX * 0.85, asymSign * 0.9, tipOppZ * 0.85);
+      this.bodies[SEG.CHEST].angVel.set(tipTowardX * 2.15, asymSign * 1.45, tipTowardZ * 2.15);
+      this.bodies[SEG.HEAD].angVel.set(tipTowardX * 3.65, -asymSign * 1.25, tipTowardZ * 3.65);
+      this.bodies[SEG.L_THIGH].angVel.set(tipTowardX * (asymSign > 0 ? 2.4 : 1.7), 0, tipTowardZ * (asymSign > 0 ? 2.4 : 1.7));
+      this.bodies[SEG.R_THIGH].angVel.set(tipTowardX * (asymSign > 0 ? 1.7 : 2.4), 0, tipTowardZ * (asymSign > 0 ? 1.7 : 2.4));
+      this.bodies[SEG.L_SHIN].angVel.set(tipOppX * 3.8, 0, tipOppZ * 3.8);
+      this.bodies[SEG.R_SHIN].angVel.set(tipOppX * 3.4, 0, tipOppZ * 3.4);
+      this.bodies[SEG.L_UPPER_ARM].angVel.set(tipTowardX * 2.4, -0.85 * asymSign, tipTowardZ * 2.4);
+      this.bodies[SEG.R_UPPER_ARM].angVel.set(tipTowardX * 1.95, 0.85 * asymSign, tipTowardZ * 1.95);
+    } else if (nearFloor) {
+      // Floor-impact stumble fold with organic asymmetry
+      this.bodies[SEG.PELVIS].vel.y = Math.max(-3.5, baseVy * 0.25);
+      this.bodies[SEG.CHEST].vel.x += dx * 1.35 + sideX * asymSign * 0.42;
+      this.bodies[SEG.CHEST].vel.z += dz * 1.35 + sideZ * asymSign * 0.42;
+      this.bodies[SEG.HEAD].vel.x += dx * 1.55 + sideX * asymSign * 0.52;
+      this.bodies[SEG.HEAD].vel.z += dz * 1.55 + sideZ * asymSign * 0.52;
+      this.bodies[SEG.CHEST].angVel.set(tipTowardX * 2.35, asymSign * 0.65, tipTowardZ * 2.35);
+      this.bodies[SEG.HEAD].angVel.set(tipTowardX * 2.8, -asymSign * 0.5, tipTowardZ * 2.8);
+      this.bodies[SEG.L_THIGH].angVel.set(tipOppX * (asymSign > 0 ? 2.9 : 2.2), 0, tipOppZ * (asymSign > 0 ? 2.9 : 2.2));
+      this.bodies[SEG.R_THIGH].angVel.set(tipOppX * (asymSign > 0 ? 2.2 : 2.9), 0, tipOppZ * (asymSign > 0 ? 2.2 : 2.9));
+      this.bodies[SEG.L_SHIN].angVel.set(tipTowardX * 3.6, 0, tipTowardZ * 3.6);
+      this.bodies[SEG.R_SHIN].angVel.set(tipTowardX * 3.1, 0, tipTowardZ * 3.1);
     } else {
-      // Mid-air freefall entry: subtle forward pitch & gentle limb tuck (no spinning helicopter!)
-      this.bodies[SEG.PELVIS].angVel.set(pitchAxisX * 0.85, 0.25, pitchAxisZ * 0.85);
-      this.bodies[SEG.CHEST].angVel.set(pitchAxisX * 1.15, 0.25, pitchAxisZ * 1.15);
-      this.bodies[SEG.L_UPPER_ARM].angVel.set(-pitchAxisX * 1.6, 0, -pitchAxisZ * 1.6);
-      this.bodies[SEG.R_UPPER_ARM].angVel.set(-pitchAxisX * 1.4, 0, -pitchAxisZ * 1.4);
+      // Mid-air freefall entry: natural off-balance GTA 5 pitch/roll + asymmetric Euphoria flail
+      this.bodies[SEG.PELVIS].angVel.set(tipOppX * 1.05, asymSign * 0.48, tipOppZ * 1.05);
+      this.bodies[SEG.CHEST].angVel.set(tipOppX * 1.4, asymSign * 0.55, tipOppZ * 1.4);
+      this.bodies[SEG.HEAD].angVel.set(tipOppX * 1.75, -asymSign * 0.45, tipOppZ * 1.75);
+      this.bodies[SEG.L_UPPER_ARM].angVel.set(tipTowardX * 2.2, -0.85, tipTowardZ * 2.2);
+      this.bodies[SEG.R_UPPER_ARM].angVel.set(tipTowardX * 1.7, 0.85, tipTowardZ * 1.7);
+      this.bodies[SEG.L_THIGH].angVel.set(tipTowardX * 1.35, 0.25, tipTowardZ * 1.35);
+      this.bodies[SEG.R_THIGH].angVel.set(tipOppX * 0.95, -0.25, tipOppZ * 0.95);
     }
 
     this.mode = 'LIMP';
     this.allowAutoGetUp = allowAutoGetUp;
     this.limpTimer = 0;
     this.limpSettleTimer = 0;
-    this.limpAirTime = 0;
-    this.anyGroundTouched = nearFloor;
-    this.impactStunTimer = nearFloor ? 0.35 : 0;
+    this.limpAirTime = nearFloor ? 0 : 0.15;
+    this.anyGroundTouched = nearFloor && !wallSlam;
+    this.impactStunTimer = wallSlam ? 0.36 : nearFloor ? 0.5 : 0;
+    this.postStunTimer = 0;
     this.getUpTimer = 0;
     this.getUpFinishedFlag = false;
     this.impactPeakSpeed = 0;
+    this.airbornePeakSpeed = nearFloor ? 0 : Math.max(0, -baseVy);
+    this.flailSeed = (Math.abs(yaw) * 3.7 + Math.abs(baseVx - baseVz)) % (Math.PI * 2);
     this.currentYaw = yaw;
     this.lastGroundCheckY = pelFloor;
 
@@ -609,7 +693,79 @@ export class ActiveHumanoidRagdoll {
     _impWorldY = 0,
     _strikeType?: PunchStrikeType
   ): void {
-    // Punch-triggered ragdoll removed; ragdoll is dedicated solely to RAGDOLL_FALL.
+    // Punch-triggered ragdoll removed for player; use applyStandingImpulse for active standing ragdolls.
+  }
+
+  public applyStandingImpulse(
+    impWorldX: number,
+    impWorldY: number,
+    impWorldZ: number,
+    strength: number,
+    isHigh: boolean,
+    strikeType?: PunchStrikeType
+  ): void {
+    if (this.mode === 'CALM') return;
+
+    const len = Math.hypot(impWorldX, impWorldZ) || 1;
+    const dx = impWorldX / len;
+    const dz = impWorldZ / len;
+    const tipAxisX = dz;
+    const tipAxisZ = -dx;
+    const pwr = THREE.MathUtils.clamp(strength / 4.2, 0.35, 2.2);
+
+    const isUppercut = strikeType === 'RIGHT_UPPERCUT' || strikeType === 'LEFT_UPPERCUT';
+    const isOverhand = strikeType === 'RIGHT_OVERHAND' || strikeType === 'LEFT_OVERHAND';
+    const isRightStrike =
+      strikeType === 'RIGHT_CROSS' ||
+      strikeType === 'RIGHT_HOOK' ||
+      strikeType === 'RIGHT_BODY_HOOK' ||
+      strikeType === 'RIGHT_OVERHAND' ||
+      strikeType === 'RIGHT_UPPERCUT' ||
+      strikeType === 'RIGHT_ELBOW';
+    const sideSign = isRightStrike ? 1 : -1;
+
+    this.bodies[SEG.PELVIS].vel.x += dx * 1.45 * pwr;
+    this.bodies[SEG.PELVIS].vel.z += dz * 1.45 * pwr;
+    this.bodies[SEG.CHEST].vel.x += dx * 2.55 * pwr;
+    this.bodies[SEG.CHEST].vel.z += dz * 2.55 * pwr;
+    this.bodies[SEG.CHEST].vel.y += (isUppercut ? 1.4 : isOverhand ? -0.8 : 0.45) * pwr + Math.max(0, impWorldY * 0.14);
+    this.bodies[SEG.HEAD].vel.x += dx * (isHigh ? 3.3 : 2.2) * pwr;
+    this.bodies[SEG.HEAD].vel.z += dz * (isHigh ? 3.3 : 2.2) * pwr;
+
+    this.bodies[SEG.CHEST].angVel.x += tipAxisX * 2.8 * pwr;
+    this.bodies[SEG.CHEST].angVel.y += sideSign * 1.6 * pwr;
+    this.bodies[SEG.CHEST].angVel.z += tipAxisZ * 2.8 * pwr;
+    this.bodies[SEG.HEAD].angVel.x += tipAxisX * (isHigh ? 4.4 : 2.6) * pwr;
+    this.bodies[SEG.HEAD].angVel.y += sideSign * 2.1 * pwr;
+    this.bodies[SEG.HEAD].angVel.z += tipAxisZ * (isHigh ? 4.4 : 2.6) * pwr;
+
+    if (this.mode === 'ACTIVE_STAND') {
+      this.bodies[SEG.L_UPPER_ARM].angVel.set(-tipAxisX * 2.4 * pwr, -0.9, -tipAxisZ * 2.4 * pwr);
+      this.bodies[SEG.R_UPPER_ARM].angVel.set(-tipAxisX * 2.0 * pwr, 0.9, -tipAxisZ * 2.0 * pwr);
+      if (strength >= 3.9) {
+        this.bodies[SEG.PELVIS].vel.y += 0.35;
+        this.bodies[SEG.L_THIGH].angVel.set(-tipAxisX * 2.2 * pwr, 0.25, -tipAxisZ * 2.2 * pwr);
+        this.bodies[SEG.R_THIGH].angVel.set(-tipAxisX * 1.8 * pwr, -0.25, -tipAxisZ * 1.8 * pwr);
+        this.bodies[SEG.L_SHIN].angVel.set(tipAxisX * 3.1 * pwr, 0, tipAxisZ * 3.1 * pwr);
+        this.bodies[SEG.R_SHIN].angVel.set(tipAxisX * 2.7 * pwr, 0, tipAxisZ * 2.7 * pwr);
+        this.mode = 'LIMP';
+        this.limpTimer = 0;
+        this.limpSettleTimer = 0;
+        this.limpAirTime = 0;
+        this.anyGroundTouched = false;
+        this.impactStunTimer = 0.44;
+        this.postStunTimer = 0;
+        this.flailSeed = (Math.abs(this.currentYaw) * 3.7 + Math.abs(impWorldX - impWorldZ)) % (Math.PI * 2);
+      }
+    } else {
+      if (this.mode === 'GET_UP' && strength >= 2.2) {
+        this.mode = 'LIMP';
+        this.getUpTimer = 0;
+      }
+      this.limpSettleTimer = 0;
+      this.impactStunTimer = Math.max(this.impactStunTimer, 0.35);
+      this.postStunTimer = 0;
+    }
   }
 
   private cacheNearbyColliders(): void {
@@ -637,12 +793,12 @@ export class ActiveHumanoidRagdoll {
     }
   }
 
-  private sampleLocalGround(x: number, z: number, refY: number): number {
+  private sampleLocalGround(x: number, z: number, refY: number, maxStepUp = 0.36): number {
     let maxFloor = this.baseGroundSampler ? this.baseGroundSampler(x, z) : 0.02;
     for (let i = 0; i < this.nearbyColliders.length; i++) {
       const box = this.nearbyColliders[i];
       if (x >= box.minX && x <= box.maxX && z >= box.minZ && z <= box.maxZ) {
-        if (box.maxY <= refY + 0.36 && box.maxY > maxFloor) {
+        if (box.maxY <= refY + maxStepUp && box.maxY > maxFloor) {
           maxFloor = box.maxY;
         }
       }
@@ -684,57 +840,38 @@ export class ActiveHumanoidRagdoll {
     this.cacheNearbyColliders();
     this.computeCenterOfMass();
 
+    const pel = this.bodies[SEG.PELVIS];
+    const wasGroundedBeforeStep = this.anyGroundTouched;
+    const preFloorY = this.sampleLocalGround(pel.pos.x, pel.pos.z, pel.pos.y + 0.35, 0.35);
+    this.lastGroundCheckY = preFloorY;
+
+    if (!this.anyGroundTouched || pel.pos.y - preFloorY > 0.45) {
+      this.airbornePeakSpeed = Math.max(this.airbornePeakSpeed, -this._comVel.y);
+    }
+
     if (this.impactStunTimer > 0) {
       this.impactStunTimer = Math.max(0, this.impactStunTimer - safeDt);
     }
 
-    if (this.mode === 'LIMP') {
-      this.limpTimer += safeDt;
-      let anyTouched = false;
-      let maxSpdSq = 0;
-      for (let i = 0; i < SEG_COUNT; i++) {
-        const b = this.bodies[i];
-        if (b.touchedGround) anyTouched = true;
-        const spSq = b.vel.lengthSq();
-        if (spSq > maxSpdSq) maxSpdSq = spSq;
-      }
-
-      if (anyTouched) {
-        this.anyGroundTouched = true;
-      } else {
-        this.limpAirTime += safeDt;
-      }
-
-      if (this.anyGroundTouched && maxSpdSq < 0.18) {
-        this.limpSettleTimer += safeDt;
-      } else {
-        this.limpSettleTimer = Math.max(0, this.limpSettleTimer - safeDt * 1.5);
-      }
-
-      // Dead/wasted ragdoll settles cleanly to motionless sleep once resting on the floor
-      if (!this.allowAutoGetUp && this.anyGroundTouched && this.limpSettleTimer > 1.4 && maxSpdSq < 0.018) {
-        for (let i = 0; i < SEG_COUNT; i++) {
-          this.bodies[i].vel.set(0, 0, 0);
-          this.bodies[i].angVel.set(0, 0, 0);
-        }
-        return;
-      }
-
-      if (
-        this.allowAutoGetUp &&
-        this.anyGroundTouched &&
-        this.limpTimer > 1.05 &&
-        (this.limpSettleTimer > 0.38 || this.limpTimer > 2.25)
-      ) {
-        this.mode = 'GET_UP';
-        this.getUpTimer = 0;
-        this.currentYaw = this.extractSettledYaw(this.currentYaw);
-      }
-    } else if (this.mode === 'GET_UP') {
+    if (this.mode === 'GET_UP') {
       this.getUpTimer += safeDt;
       if (this.getUpTimer >= this.getUpDuration) {
-        this.snapBodiesToIdleStand(this.bodies[SEG.PELVIS].pos.x, this.bodies[SEG.PELVIS].pos.z, this.currentYaw);
-        this.getUpFinishedFlag = true;
+        const clampedX = THREE.MathUtils.clamp(pel.pos.x, -44, 44);
+        const clampedZ = THREE.MathUtils.clamp(pel.pos.z, -44, 44);
+        this.snapBodiesToIdleStand(clampedX, clampedZ, this.currentYaw);
+        if (this.returnToActiveStand) {
+          this.standAnchorX = clampedX;
+          this.standAnchorZ = clampedZ;
+          this.mode = 'ACTIVE_STAND';
+          this.getUpTimer = 0;
+          this.limpTimer = 0;
+          this.limpSettleTimer = 0;
+          this.impactStunTimer = 0;
+          this.postStunTimer = 0;
+          this.anyGroundTouched = true;
+        } else {
+          this.getUpFinishedFlag = true;
+        }
         this.syncBonesToRig();
         return;
       }
@@ -749,9 +886,121 @@ export class ActiveHumanoidRagdoll {
       this.commitVelocities(subDt);
     }
 
-    const pel = this.bodies[SEG.PELVIS].pos;
-    this.lastGroundCheckY = this.sampleLocalGround(pel.x, pel.z, pel.y + 0.4);
     this.computeCenterOfMass();
+    this.lastGroundCheckY = this.sampleLocalGround(pel.pos.x, pel.pos.z, pel.pos.y + 0.35, 0.35);
+    const pelClearance = pel.pos.y - this.lastGroundCheckY;
+
+    let anyTouchedNow = false;
+    let maxSpdSq = 0;
+    for (let i = 0; i < SEG_COUNT; i++) {
+      const b = this.bodies[i];
+      if (b.touchedGround) anyTouchedNow = true;
+      const spSq = b.vel.lengthSq();
+      if (spSq > maxSpdSq) maxSpdSq = spSq;
+    }
+
+    if (this.mode === 'ACTIVE_STAND') {
+      this.activeStandClock += safeDt;
+      this.anyGroundTouched = anyTouchedNow;
+      this._v1.set(0, 1, 0).applyQuaternion(this.bodies[SEG.CHEST].quat);
+      const chestUpY = this._v1.y;
+      if (chestUpY > 0.88 && this._comVel.lengthSq() < 2.2) {
+        this.standAnchorX = THREE.MathUtils.clamp(
+          THREE.MathUtils.damp(this.standAnchorX, pel.pos.x, 0.75, safeDt),
+          -44,
+          44
+        );
+        this.standAnchorZ = THREE.MathUtils.clamp(
+          THREE.MathUtils.damp(this.standAnchorZ, pel.pos.z, 0.75, safeDt),
+          -44,
+          44
+        );
+      }
+      if (
+        chestUpY < 0.62 ||
+        pelClearance < 0.56 ||
+        pelClearance > 1.38 ||
+        this._comVel.lengthSq() > 4.4 * 4.4
+      ) {
+        this.mode = 'LIMP';
+        this.limpTimer = 0;
+        this.limpSettleTimer = 0;
+        this.limpAirTime = pelClearance > 1.25 ? 0.1 : 0;
+        this.anyGroundTouched = false;
+        this.impactStunTimer = 0.36;
+        this.postStunTimer = 0;
+        this.flailSeed = (Math.abs(this.currentYaw) * 3.7 + Math.abs(pel.vel.x - pel.vel.z)) % (Math.PI * 2);
+      }
+      this.syncBonesToRig();
+      return;
+    }
+
+    // If the body rolled off an elevated ledge/tree into open air, drop back into active freefall ragdoll
+    if (!anyTouchedNow && (this.mode === 'GET_UP' ? pelClearance > 1.25 : pelClearance > 0.56)) {
+      this.anyGroundTouched = false;
+      this.limpSettleTimer = 0;
+      this.postStunTimer = 0;
+      this.limpAirTime += safeDt;
+      if (this.mode === 'GET_UP') {
+        this.mode = 'LIMP';
+        this.getUpTimer = 0;
+      }
+    } else if (anyTouchedNow) {
+      if (!wasGroundedBeforeStep) {
+        const impactSpd = Math.max(this.impactPeakSpeed, this.airbornePeakSpeed);
+        this.impactPeakSpeed = impactSpd;
+        if (impactSpd > 5.0) {
+          this.impactStunTimer = Math.max(
+            this.impactStunTimer,
+            THREE.MathUtils.clamp((impactSpd - 4.0) * 0.085, 0.32, 1.15)
+          );
+          this.postStunTimer = 0;
+        }
+        this.airbornePeakSpeed = 0;
+      }
+      this.anyGroundTouched = true;
+      this.limpAirTime = 0;
+    }
+
+    if (this.mode === 'LIMP') {
+      this.limpTimer += safeDt;
+
+      if (anyTouchedNow && this.anyGroundTouched && this.impactStunTimer <= 0) {
+        this.postStunTimer += safeDt;
+      }
+
+      if (anyTouchedNow && this.anyGroundTouched && maxSpdSq < 0.24) {
+        this.limpSettleTimer += safeDt;
+      } else {
+        this.limpSettleTimer = Math.max(0, this.limpSettleTimer - safeDt * 1.5);
+      }
+
+      // Dead/wasted ragdoll settles cleanly to motionless sleep once resting on the floor
+      if (!this.allowAutoGetUp && anyTouchedNow && this.anyGroundTouched && this.limpSettleTimer > 1.4 && maxSpdSq < 0.022) {
+        for (let i = 0; i < SEG_COUNT; i++) {
+          this.bodies[i].vel.set(0, 0, 0);
+          this.bodies[i].angVel.set(0, 0, 0);
+        }
+        this.computeCenterOfMass();
+        this.syncBonesToRig();
+        return;
+      }
+
+      if (
+        this.allowAutoGetUp &&
+        anyTouchedNow &&
+        this.anyGroundTouched &&
+        pelClearance < 0.56 &&
+        this.impactStunTimer <= 0 &&
+        this.limpTimer > 1.15 &&
+        (this.limpSettleTimer > 0.42 || (this.limpTimer > 2.65 && maxSpdSq < 1.1))
+      ) {
+        this.mode = 'GET_UP';
+        this.getUpTimer = 0;
+        this.currentYaw = this.extractSettledYaw(this.currentYaw);
+      }
+    }
+
     this.syncBonesToRig();
   }
 
@@ -878,8 +1127,8 @@ export class ActiveHumanoidRagdoll {
   }
 
   private applyForcesAndDamping(dt: number): void {
-    const linAirDrag = Math.exp(-0.42 * dt);
-    const angAirDrag = Math.exp(-1.55 * dt);
+    const linAirDrag = Math.exp(-0.14 * dt);
+    const angAirDrag = Math.exp(-0.95 * dt);
 
     for (let i = 0; i < SEG_COUNT; i++) {
       const b = this.bodies[i];
@@ -889,87 +1138,323 @@ export class ActiveHumanoidRagdoll {
       b.angVel.multiplyScalar(angAirDrag);
     }
 
-    // Heavy GTA viscoelastic muscle resistance across every anatomical joint (eliminates floppy spin)
-    const jDamp = this.mode === 'LIMP' ? 8.5 : 12.0;
-    this.applyViscousJointDamping(SEG.PELVIS, SEG.CHEST, jDamp, dt);
-    this.applyViscousJointDamping(SEG.CHEST, SEG.HEAD, jDamp, dt);
-    this.applyViscousJointDamping(SEG.CHEST, SEG.L_UPPER_ARM, jDamp * 0.85, dt);
-    this.applyViscousJointDamping(SEG.L_UPPER_ARM, SEG.L_FORE_ARM, jDamp * 0.9, dt);
-    this.applyViscousJointDamping(SEG.CHEST, SEG.R_UPPER_ARM, jDamp * 0.85, dt);
-    this.applyViscousJointDamping(SEG.R_UPPER_ARM, SEG.R_FORE_ARM, jDamp * 0.9, dt);
-    this.applyViscousJointDamping(SEG.PELVIS, SEG.L_THIGH, jDamp, dt);
-    this.applyViscousJointDamping(SEG.L_THIGH, SEG.L_SHIN, jDamp * 0.95, dt);
-    this.applyViscousJointDamping(SEG.PELVIS, SEG.R_THIGH, jDamp, dt);
-    this.applyViscousJointDamping(SEG.R_THIGH, SEG.R_SHIN, jDamp * 0.95, dt);
+    // GTA 5 Euphoria viscoelastic joint tone: whippy/loose on impact shock, natural muscle tension on recovery
+    if (this.mode !== 'LIMP') {
+      const jd = 12.0;
+      this.applyViscousJointDamping(SEG.PELVIS, SEG.CHEST, jd, dt);
+      this.applyViscousJointDamping(SEG.CHEST, SEG.HEAD, jd * 0.9, dt);
+      this.applyViscousJointDamping(SEG.CHEST, SEG.L_UPPER_ARM, jd * 0.78, dt);
+      this.applyViscousJointDamping(SEG.L_UPPER_ARM, SEG.L_FORE_ARM, jd * 0.85, dt);
+      this.applyViscousJointDamping(SEG.CHEST, SEG.R_UPPER_ARM, jd * 0.78, dt);
+      this.applyViscousJointDamping(SEG.R_UPPER_ARM, SEG.R_FORE_ARM, jd * 0.85, dt);
+      this.applyViscousJointDamping(SEG.PELVIS, SEG.L_THIGH, jd * 0.92, dt);
+      this.applyViscousJointDamping(SEG.L_THIGH, SEG.L_SHIN, jd * 0.9, dt);
+      this.applyViscousJointDamping(SEG.PELVIS, SEG.R_THIGH, jd * 0.92, dt);
+      this.applyViscousJointDamping(SEG.R_THIGH, SEG.R_SHIN, jd * 0.9, dt);
+    } else {
+      const stunned = this.impactStunTimer > 0;
+      this.applyViscousJointDamping(SEG.PELVIS, SEG.CHEST, stunned ? 4.4 : 6.2, dt);
+      this.applyViscousJointDamping(SEG.CHEST, SEG.HEAD, stunned ? 2.6 : 3.8, dt);
+      this.applyViscousJointDamping(SEG.CHEST, SEG.L_UPPER_ARM, stunned ? 2.2 : 3.4, dt);
+      this.applyViscousJointDamping(SEG.L_UPPER_ARM, SEG.L_FORE_ARM, stunned ? 2.0 : 3.0, dt);
+      this.applyViscousJointDamping(SEG.CHEST, SEG.R_UPPER_ARM, stunned ? 2.2 : 3.4, dt);
+      this.applyViscousJointDamping(SEG.R_UPPER_ARM, SEG.R_FORE_ARM, stunned ? 2.0 : 3.0, dt);
+      this.applyViscousJointDamping(SEG.PELVIS, SEG.L_THIGH, stunned ? 3.8 : 5.0, dt);
+      this.applyViscousJointDamping(SEG.L_THIGH, SEG.L_SHIN, stunned ? 2.4 : 3.4, dt);
+      this.applyViscousJointDamping(SEG.PELVIS, SEG.R_THIGH, stunned ? 3.8 : 5.0, dt);
+      this.applyViscousJointDamping(SEG.R_THIGH, SEG.R_SHIN, stunned ? 2.4 : 3.4, dt);
+    }
 
     if (this.mode === 'LIMP') {
-      // Euphoria-style mid-air self-preservation brace (only when airborne, not wasted, not stun-impacted)
-      if (!this.anyGroundTouched && this.allowAutoGetUp && this.impactStunTimer <= 0 && this.limpAirTime < 1.1) {
-        const wave = Math.sin(this.limpAirTime * 7.2);
-        this.applyJointTorqueToward(SEG.CHEST, SEG.HEAD, 0.25, 0, 0, 1.4, 0.35, dt, 3.5);
-        this.applyJointTorqueToward(SEG.CHEST, SEG.L_UPPER_ARM, -0.65 + wave * 0.22, 0, 0.55, 1.8, 0.4, dt, 4.5);
-        this.applyJointTorqueToward(SEG.L_UPPER_ARM, SEG.L_FORE_ARM, -0.85, 0, 0, 1.6, 0.35, dt, 4.0);
-        this.applyJointTorqueToward(SEG.CHEST, SEG.R_UPPER_ARM, -0.55 - wave * 0.22, 0, -0.55, 1.8, 0.4, dt, 4.5);
-        this.applyJointTorqueToward(SEG.R_UPPER_ARM, SEG.R_FORE_ARM, -0.78, 0, 0, 1.6, 0.35, dt, 4.0);
-        this.applyJointTorqueToward(SEG.PELVIS, SEG.L_THIGH, -0.45 - wave * 0.14, 0, 0.12, 2.2, 0.5, dt, 6.0);
-        this.applyJointTorqueToward(SEG.L_THIGH, SEG.L_SHIN, 0.65, 0, 0, 2.2, 0.45, dt, 5.5);
-        this.applyJointTorqueToward(SEG.PELVIS, SEG.R_THIGH, -0.35 + wave * 0.14, 0, -0.12, 2.2, 0.5, dt, 6.0);
-        this.applyJointTorqueToward(SEG.R_THIGH, SEG.R_SHIN, 0.55, 0, 0, 2.2, 0.45, dt, 5.5);
+      if (!this.allowAutoGetUp) {
+        return;
+      }
+
+      const pel = this.bodies[SEG.PELVIS];
+      const floorY = this.sampleLocalGround(pel.pos.x, pel.pos.z, pel.pos.y + 0.35, 0.35);
+      const clearance = pel.pos.y - floorY;
+      const asym = Math.sin(this.flailSeed) >= 0 ? 1 : -1;
+
+      if (this.impactStunTimer > 0) {
+        // During wall-slump / initial collapse while still above ground, subtle GTA 5 fall-break arm reach
+        if (!this.anyGroundTouched && clearance > 0.32 && clearance < 1.1 && this.limpTimer < 0.45) {
+          this.applyJointTorqueToward(SEG.CHEST, SEG.L_UPPER_ARM, -0.72, 0, 0.48, 1.8, 0.35, dt, 3.6);
+          this.applyJointTorqueToward(SEG.L_UPPER_ARM, SEG.L_FORE_ARM, -0.85, 0, 0, 1.5, 0.3, dt, 3.0);
+          this.applyJointTorqueToward(SEG.CHEST, SEG.R_UPPER_ARM, -0.64, 0, -0.42, 1.8, 0.35, dt, 3.6);
+          this.applyJointTorqueToward(SEG.R_UPPER_ARM, SEG.R_FORE_ARM, -0.78, 0, 0, 1.5, 0.3, dt, 3.0);
+        }
+        return;
+      }
+
+      if (!this.anyGroundTouched && clearance > 0.35) {
+        // GTA 5 Euphoria: mid-air flailing -> ground-proximity defensive impact brace
+        const isFallingDown = this._comVel.y < -2.4;
+        const braceBlend = isFallingDown
+          ? THREE.MathUtils.smoothstep(clearance, 2.5, 0.75)
+          : 0;
+        const flailBlend = 1 - braceBlend;
+
+        const t = this.limpAirTime * 9.0 + this.flailSeed;
+        const waveL = Math.sin(t);
+        const waveR = Math.sin(t + Math.PI * 0.85);
+        const legWave = Math.sin(t * 0.85 + 0.55);
+
+        // Spine & head: slight arch & twist during flail -> chin-tuck & curl during impact brace
+        this.applyJointTorqueToward(
+          SEG.PELVIS,
+          SEG.CHEST,
+          0.36 * braceBlend - 0.12 * flailBlend,
+          0.16 * waveL * flailBlend,
+          0.08 * asym * flailBlend,
+          2.2 + 2.5 * braceBlend,
+          0.55,
+          dt,
+          6.5
+        );
+        this.applyJointTorqueToward(
+          SEG.CHEST,
+          SEG.HEAD,
+          0.58 * braceBlend - 0.14 * flailBlend,
+          0.26 * waveL * flailBlend,
+          0,
+          2.0 + 2.6 * braceBlend,
+          0.45,
+          dt,
+          5.5
+        );
+
+        // Arms: wide asymmetric windmilling -> raised protective guard over head/chest
+        this.applyJointTorqueToward(
+          SEG.CHEST,
+          SEG.L_UPPER_ARM,
+          (-0.55 + waveL * 0.82) * flailBlend + -1.28 * braceBlend,
+          0,
+          (0.86 + waveL * 0.42) * flailBlend + 0.38 * braceBlend,
+          2.4 + 2.3 * braceBlend,
+          0.45,
+          dt,
+          6.5
+        );
+        this.applyJointTorqueToward(
+          SEG.L_UPPER_ARM,
+          SEG.L_FORE_ARM,
+          (-0.65 - Math.max(0, waveL) * 0.58) * flailBlend + -1.58 * braceBlend,
+          0,
+          0,
+          2.1 + 2.2 * braceBlend,
+          0.4,
+          dt,
+          5.5
+        );
+        this.applyJointTorqueToward(
+          SEG.CHEST,
+          SEG.R_UPPER_ARM,
+          (-0.55 + waveR * 0.82) * flailBlend + -1.2 * braceBlend,
+          0,
+          (-0.86 - waveR * 0.42) * flailBlend - 0.38 * braceBlend,
+          2.4 + 2.3 * braceBlend,
+          0.45,
+          dt,
+          6.5
+        );
+        this.applyJointTorqueToward(
+          SEG.R_UPPER_ARM,
+          SEG.R_FORE_ARM,
+          (-0.65 - Math.max(0, waveR) * 0.58) * flailBlend + -1.5 * braceBlend,
+          0,
+          0,
+          2.1 + 2.2 * braceBlend,
+          0.4,
+          dt,
+          5.5
+        );
+
+        // Legs: bicycling air-kick -> bent knees ready to absorb landing
+        this.applyJointTorqueToward(
+          SEG.PELVIS,
+          SEG.L_THIGH,
+          (-0.44 + legWave * 0.58) * flailBlend + -0.72 * braceBlend,
+          0,
+          0.18,
+          2.6 + 2.1 * braceBlend,
+          0.55,
+          dt,
+          7.5
+        );
+        this.applyJointTorqueToward(
+          SEG.L_THIGH,
+          SEG.L_SHIN,
+          (0.64 - legWave * 0.5) * flailBlend + 0.96 * braceBlend,
+          0,
+          0,
+          2.4 + 2.1 * braceBlend,
+          0.5,
+          dt,
+          6.8
+        );
+        this.applyJointTorqueToward(
+          SEG.PELVIS,
+          SEG.R_THIGH,
+          (-0.44 - legWave * 0.58) * flailBlend + -0.66 * braceBlend,
+          0,
+          -0.18,
+          2.6 + 2.1 * braceBlend,
+          0.55,
+          dt,
+          7.5
+        );
+        this.applyJointTorqueToward(
+          SEG.R_THIGH,
+          SEG.R_SHIN,
+          (0.64 + legWave * 0.5) * flailBlend + 0.88 * braceBlend,
+          0,
+          0,
+          2.4 + 2.1 * braceBlend,
+          0.5,
+          dt,
+          6.8
+        );
+      } else if (this.anyGroundTouched && this.postStunTimer > 0 && this.postStunTimer < 0.95) {
+        // Post-impact Euphoria live recovery curl & squirm before push-up
+        const fade = 1 - this.postStunTimer / 0.95;
+        this.applyJointTorqueToward(SEG.PELVIS, SEG.CHEST, 0.26, 0.14 * asym, 0, 2.3 * fade, 0.5, dt, 4.6);
+        this.applyJointTorqueToward(SEG.CHEST, SEG.HEAD, 0.34, -0.22 * asym, 0, 1.9 * fade, 0.4, dt, 3.8);
+        this.applyJointTorqueToward(SEG.CHEST, SEG.L_UPPER_ARM, -0.58, 0, 0.32, 1.7 * fade, 0.4, dt, 3.8);
+        this.applyJointTorqueToward(SEG.L_UPPER_ARM, SEG.L_FORE_ARM, -1.08, 0, 0, 1.7 * fade, 0.4, dt, 3.5);
+        this.applyJointTorqueToward(SEG.CHEST, SEG.R_UPPER_ARM, -0.46, 0, -0.34, 1.7 * fade, 0.4, dt, 3.8);
+        this.applyJointTorqueToward(SEG.R_UPPER_ARM, SEG.R_FORE_ARM, -0.92, 0, 0, 1.7 * fade, 0.4, dt, 3.5);
+        this.applyJointTorqueToward(SEG.PELVIS, SEG.L_THIGH, -0.48, 0, 0.08, 2.0 * fade, 0.5, dt, 4.5);
+        this.applyJointTorqueToward(SEG.L_THIGH, SEG.L_SHIN, 0.78, 0, 0, 2.0 * fade, 0.5, dt, 4.5);
+        this.applyJointTorqueToward(SEG.PELVIS, SEG.R_THIGH, -0.28, 0, -0.08, 1.6 * fade, 0.5, dt, 4.0);
       }
       return;
     }
 
-    // === GET_UP MODE (GTA staged floor brace -> push-up -> smooth stand) ===
+    if (this.mode === 'ACTIVE_STAND') {
+      const pel = this.bodies[SEG.PELVIS];
+      const chest = this.bodies[SEG.CHEST];
+      const floorY = this.sampleLocalGround(pel.pos.x, pel.pos.z, pel.pos.y + 0.45, 0.35);
+      const breathe = Math.sin(this.activeStandClock * 2.3) * 0.014;
+      const targetPelY = floorY + 0.94 + breathe * 0.4;
+
+      // Active Euphoria vertical support + soft horizontal stance spring
+      const vyErr = 122 * (targetPelY - pel.pos.y) - 16.5 * pel.vel.y;
+      pel.vel.y += THREE.MathUtils.clamp(vyErr, -34, 42) * dt;
+      const vxErr = 20 * (this.standAnchorX - pel.pos.x) - 6.2 * pel.vel.x;
+      const vzErr = 20 * (this.standAnchorZ - pel.pos.z) - 6.2 * pel.vel.z;
+      pel.vel.x += THREE.MathUtils.clamp(vxErr, -26, 26) * dt;
+      pel.vel.z += THREE.MathUtils.clamp(vzErr, -26, 26) * dt;
+
+      this._q1.setFromAxisAngle(this._axisUp, this.currentYaw);
+      this.orientBodyToQuat(pel, this._q1, 60, 10.5, dt);
+      this.orientBodyToQuat(chest, this._q1, 74, 11.5, dt);
+
+      this._v2.set(0, 1, 0).applyQuaternion(chest.quat);
+      const tiltAmt = THREE.MathUtils.clamp((0.97 - this._v2.y) * 3.2, 0, 1);
+
+      this.applyJointTorqueToward(SEG.CHEST, SEG.HEAD, 0.05 + breathe, 0, 0, 22, 3.8, dt, 10);
+      this.applyJointTorqueToward(SEG.PELVIS, SEG.L_THIGH, -0.08 - tiltAmt * 0.25, 0, 0.06, 30, 4.8, dt, 15);
+      this.applyJointTorqueToward(SEG.L_THIGH, SEG.L_SHIN, 0.16 + tiltAmt * 0.45, 0, 0, 30, 4.8, dt, 15);
+      this.applyJointTorqueToward(SEG.PELVIS, SEG.R_THIGH, -0.06 - tiltAmt * 0.2, 0, -0.06, 30, 4.8, dt, 15);
+      this.applyJointTorqueToward(SEG.R_THIGH, SEG.R_SHIN, 0.14 + tiltAmt * 0.4, 0, 0, 30, 4.8, dt, 15);
+
+      // Arms relax at sides normally and automatically flare out to catch balance when shoved
+      this.applyJointTorqueToward(
+        SEG.CHEST,
+        SEG.L_UPPER_ARM,
+        0.06 - tiltAmt * 0.72,
+        0,
+        0.16 + tiltAmt * 0.62,
+        15 + tiltAmt * 12,
+        3.0,
+        dt,
+        10
+      );
+      this.applyJointTorqueToward(SEG.L_UPPER_ARM, SEG.L_FORE_ARM, -0.34 - tiltAmt * 0.48, 0, 0, 14, 2.8, dt, 9);
+      this.applyJointTorqueToward(
+        SEG.CHEST,
+        SEG.R_UPPER_ARM,
+        0.06 - tiltAmt * 0.68,
+        0,
+        -0.16 - tiltAmt * 0.62,
+        15 + tiltAmt * 12,
+        3.0,
+        dt,
+        10
+      );
+      this.applyJointTorqueToward(SEG.R_UPPER_ARM, SEG.R_FORE_ARM, -0.34 - tiltAmt * 0.44, 0, 0, 14, 2.8, dt, 9);
+      return;
+    }
+
+    // === GET_UP MODE (GTA 5 staged roll/tuck -> hands push-up -> stand) ===
     const p = THREE.MathUtils.clamp(this.getUpTimer / this.getUpDuration, 0, 1);
-    const muscleRamp = THREE.MathUtils.smoothstep(p, 0.05, 0.88);
-    const standPhase = THREE.MathUtils.smoothstep(p, 0.28, 0.94);
+    const muscleRamp = THREE.MathUtils.smoothstep(p, 0.04, 0.85);
+    const pushPhase = THREE.MathUtils.smoothstep(p, 0.16, 0.62);
+    const standPhase = THREE.MathUtils.smoothstep(p, 0.5, 0.96);
 
     const pel = this.bodies[SEG.PELVIS];
     const chest = this.bodies[SEG.CHEST];
-    const floorY = this.sampleLocalGround(pel.pos.x, pel.pos.z, pel.pos.y + 0.5);
-    const targetPelY = floorY + THREE.MathUtils.lerp(0.32, 0.94, standPhase);
+    const floorY = this.sampleLocalGround(pel.pos.x, pel.pos.z, pel.pos.y + 0.45, 0.35);
+    const targetPelY =
+      floorY +
+      THREE.MathUtils.lerp(
+        THREE.MathUtils.lerp(0.24, 0.56, pushPhase),
+        0.94,
+        standPhase
+      );
 
     // Lift pelvis & chest smoothly upright
-    const vyErr = 145 * (targetPelY - pel.pos.y) - 20 * pel.vel.y;
-    pel.vel.y += THREE.MathUtils.clamp(vyErr * muscleRamp, -45, 58) * dt;
-    pel.vel.x *= Math.exp(-8.0 * muscleRamp * dt);
-    pel.vel.z *= Math.exp(-8.0 * muscleRamp * dt);
+    const vyErr = 148 * (targetPelY - pel.pos.y) - 21 * pel.vel.y;
+    pel.vel.y += THREE.MathUtils.clamp(vyErr * muscleRamp, -42, 58) * dt;
+    pel.vel.x *= Math.exp(-8.5 * muscleRamp * dt);
+    pel.vel.z *= Math.exp(-8.5 * muscleRamp * dt);
 
     // Orient pelvis & chest upright toward currentYaw
     this._q1.setFromAxisAngle(this._axisUp, this.currentYaw);
-    const orientBodyToQuat = (b: RigidSegment, targetQ: THREE.Quaternion, k: number, c: number) => {
-      this._qRel.copy(b.quat).invert();
-      this._qRel.premultiply(targetQ);
-      if (this._qRel.w < 0) this._qRel.set(-this._qRel.x, -this._qRel.y, -this._qRel.z, -this._qRel.w);
-      const sH = Math.hypot(this._qRel.x, this._qRel.y, this._qRel.z);
-      if (sH > 1e-4) {
-        const ang = 2 * Math.atan2(sH, THREE.MathUtils.clamp(this._qRel.w, -1, 1));
-        const sc = (ang * k) / sH;
-        this._v1.set(this._qRel.x * sc - c * b.angVel.x, this._qRel.y * sc - c * b.angVel.y, this._qRel.z * sc - c * b.angVel.z);
-      } else {
-        this._v1.set(-c * b.angVel.x, -c * b.angVel.y, -c * b.angVel.z);
-      }
-      const m = this._v1.length();
-      if (m > 42) this._v1.multiplyScalar(42 / m);
-      b.angVel.addScaledVector(this._v1, dt);
-    };
-
-    const leanPitch = (1 - standPhase) * 0.42;
+    const leanPitch = (1 - standPhase) * THREE.MathUtils.lerp(0.55, 0.36, pushPhase);
     this._q2.setFromAxisAngle(this._axisX, leanPitch);
     this._q2.premultiply(this._q1);
-    orientBodyToQuat(pel, this._q2, 95 * muscleRamp, 14 * muscleRamp);
-    orientBodyToQuat(chest, this._q2, 110 * muscleRamp, 15 * muscleRamp);
+    this.orientBodyToQuat(pel, this._q2, 95 * muscleRamp, 14 * muscleRamp, dt);
+    this.orientBodyToQuat(chest, this._q2, 115 * muscleRamp, 15 * muscleRamp, dt);
 
-    const crouchLeg = (1 - standPhase) * 0.85;
-    this.applyJointTorqueToward(SEG.CHEST, SEG.HEAD, -leanPitch * 0.6, 0, 0, 26 * muscleRamp, 4.5, dt, 12);
-    this.applyJointTorqueToward(SEG.PELVIS, SEG.L_THIGH, -crouchLeg * 0.6, 0, 0.04, 34 * muscleRamp, 5.5, dt, 18);
-    this.applyJointTorqueToward(SEG.L_THIGH, SEG.L_SHIN, crouchLeg * 1.15, 0, 0, 34 * muscleRamp, 5.5, dt, 18);
-    this.applyJointTorqueToward(SEG.PELVIS, SEG.R_THIGH, -crouchLeg * 0.5, 0, -0.04, 34 * muscleRamp, 5.5, dt, 18);
-    this.applyJointTorqueToward(SEG.R_THIGH, SEG.R_SHIN, crouchLeg * 1.05, 0, 0, 34 * muscleRamp, 5.5, dt, 18);
-    this.applyJointTorqueToward(SEG.CHEST, SEG.L_UPPER_ARM, -0.25 * (1 - standPhase), 0, 0.08, 22 * muscleRamp, 4.0, dt, 10);
-    this.applyJointTorqueToward(SEG.L_UPPER_ARM, SEG.L_FORE_ARM, -0.45 * (1 - standPhase) - 0.1, 0, 0, 20 * muscleRamp, 4.0, dt, 10);
-    this.applyJointTorqueToward(SEG.CHEST, SEG.R_UPPER_ARM, -0.25 * (1 - standPhase), 0, -0.08, 22 * muscleRamp, 4.0, dt, 10);
-    this.applyJointTorqueToward(SEG.R_UPPER_ARM, SEG.R_FORE_ARM, -0.45 * (1 - standPhase) - 0.1, 0, 0, 20 * muscleRamp, 4.0, dt, 10);
+    const crouchLeg = (1 - standPhase) * THREE.MathUtils.lerp(1.05, 0.72, pushPhase);
+    const armPush = pushPhase * (1 - standPhase);
+    this.applyJointTorqueToward(SEG.CHEST, SEG.HEAD, -leanPitch * 0.65, 0, 0, 26 * muscleRamp, 4.5, dt, 12);
+    this.applyJointTorqueToward(SEG.PELVIS, SEG.L_THIGH, -crouchLeg * 0.65, 0, 0.06, 36 * muscleRamp, 5.5, dt, 18);
+    this.applyJointTorqueToward(SEG.L_THIGH, SEG.L_SHIN, crouchLeg * 1.2, 0, 0, 36 * muscleRamp, 5.5, dt, 18);
+    this.applyJointTorqueToward(SEG.PELVIS, SEG.R_THIGH, -crouchLeg * 0.52, 0, -0.06, 36 * muscleRamp, 5.5, dt, 18);
+    this.applyJointTorqueToward(SEG.R_THIGH, SEG.R_SHIN, crouchLeg * 1.08, 0, 0, 36 * muscleRamp, 5.5, dt, 18);
+    this.applyJointTorqueToward(SEG.CHEST, SEG.L_UPPER_ARM, -0.85 * armPush - 0.12 * (1 - standPhase), 0, 0.22 * armPush + 0.06, 24 * muscleRamp, 4.0, dt, 11);
+    this.applyJointTorqueToward(SEG.L_UPPER_ARM, SEG.L_FORE_ARM, -0.35 * armPush - 0.15, 0, 0, 22 * muscleRamp, 4.0, dt, 10);
+    this.applyJointTorqueToward(SEG.CHEST, SEG.R_UPPER_ARM, -0.85 * armPush - 0.12 * (1 - standPhase), 0, -0.22 * armPush - 0.06, 24 * muscleRamp, 4.0, dt, 11);
+    this.applyJointTorqueToward(SEG.R_UPPER_ARM, SEG.R_FORE_ARM, -0.35 * armPush - 0.15, 0, 0, 22 * muscleRamp, 4.0, dt, 10);
+  }
+
+  private orientBodyToQuat(
+    b: RigidSegment,
+    targetQ: THREE.Quaternion,
+    k: number,
+    c: number,
+    dt: number
+  ): void {
+    this._qRel.copy(b.quat).invert();
+    this._qRel.premultiply(targetQ);
+    if (this._qRel.w < 0) this._qRel.set(-this._qRel.x, -this._qRel.y, -this._qRel.z, -this._qRel.w);
+    const sH = Math.hypot(this._qRel.x, this._qRel.y, this._qRel.z);
+    if (sH > 1e-4) {
+      const ang = 2 * Math.atan2(sH, THREE.MathUtils.clamp(this._qRel.w, -1, 1));
+      const sc = (ang * k) / sH;
+      this._v1.set(
+        this._qRel.x * sc - c * b.angVel.x,
+        this._qRel.y * sc - c * b.angVel.y,
+        this._qRel.z * sc - c * b.angVel.z
+      );
+    } else {
+      this._v1.set(-c * b.angVel.x, -c * b.angVel.y, -c * b.angVel.z);
+    }
+    const m = this._v1.length();
+    if (m > 42) this._v1.multiplyScalar(42 / m);
+    b.angVel.addScaledVector(this._v1, dt);
   }
 
   private integratePredict(dt: number): void {
@@ -1270,16 +1755,17 @@ export class ActiveHumanoidRagdoll {
     const wy = b.pos.y + this._rA.y;
     const wz = b.pos.z + this._rA.z;
 
-    // 1. Floor contact
-    const floorY = this.sampleLocalGround(wx, wz, wy + 0.35);
+    // 1. Floor contact (tight step-up relative to previous/current probe Y prevents mid-air wall-top snapping!)
+    const prevProbeY = b.prevPos.y + this._rA.y;
+    const floorY = this.sampleLocalGround(wx, wz, Math.max(wy, prevProbeY), 0.08);
     if (wy - rad < floorY) {
       const pen = floorY + rad - wy;
       b.touchedGround = true;
 
       if (recordImpact && this.mode === 'LIMP') {
-        const ptVelY = b.preVel.y + (b.angVel.z * this._rA.x - b.angVel.x * this._rA.z);
-        if (-ptVelY > this.impactPeakSpeed) {
-          this.impactPeakSpeed = -ptVelY;
+        const downSpd = Math.max(-b.preVel.y, -this._comVel.y);
+        if (downSpd > this.impactPeakSpeed) {
+          this.impactPeakSpeed = downSpd;
         }
       }
 
@@ -1318,20 +1804,28 @@ export class ActiveHumanoidRagdoll {
           else nz = 1;
           pen = rad + m;
         }
+
+        if (recordImpact && this.mode === 'LIMP') {
+          const inwardSpd = -(b.preVel.x * nx + b.preVel.z * nz);
+          if (inwardSpd > 5.2 && inwardSpd > this.impactPeakSpeed) {
+            this.impactPeakSpeed = inwardSpd;
+          }
+        }
+
         this.applyWorldPushToPoint(b, this._rA, nx, 0, nz, pen);
       }
     }
 
-    // 3. Arena perimeter bounds
-    if (wx < -46 + rad) {
-      this.applyWorldPushToPoint(b, this._rA, 1, 0, 0, -46 + rad - wx);
-    } else if (wx > 25 - rad) {
-      this.applyWorldPushToPoint(b, this._rA, -1, 0, 0, wx - (25 - rad));
+    // 3. Arena perimeter bounds (matches world.ts perimeter walls at ±48, inner face ±47.4)
+    if (wx < -47.35 + rad) {
+      this.applyWorldPushToPoint(b, this._rA, 1, 0, 0, -47.35 + rad - wx);
+    } else if (wx > 47.35 - rad) {
+      this.applyWorldPushToPoint(b, this._rA, -1, 0, 0, wx - (47.35 - rad));
     }
-    if (wz < -22 + rad) {
-      this.applyWorldPushToPoint(b, this._rA, 0, 0, 1, -22 + rad - wz);
-    } else if (wz > 22 - rad) {
-      this.applyWorldPushToPoint(b, this._rA, 0, 0, -1, wz - (22 - rad));
+    if (wz < -47.35 + rad) {
+      this.applyWorldPushToPoint(b, this._rA, 0, 0, 1, -47.35 + rad - wz);
+    } else if (wz > 47.35 - rad) {
+      this.applyWorldPushToPoint(b, this._rA, 0, 0, -1, wz - (47.35 - rad));
     }
   }
 
@@ -1339,35 +1833,35 @@ export class ActiveHumanoidRagdoll {
     // Pelvis (COM + hips)
     const pel = this.bodies[SEG.PELVIS];
     this.solveProbeWorldContact(pel, this._ptZero, 0.115, true);
-    this.solveProbeWorldContact(pel, this._vecPelvisToLHip, 0.088, false);
-    this.solveProbeWorldContact(pel, this._vecPelvisToRHip, 0.088, false);
+    this.solveProbeWorldContact(pel, this._vecPelvisToLHip, 0.088, true);
+    this.solveProbeWorldContact(pel, this._vecPelvisToRHip, 0.088, true);
 
     // Chest (lower/upper/shoulders)
     const ch = this.bodies[SEG.CHEST];
     this.solveProbeWorldContact(ch, this._ptChestBot, 0.132, true);
     this.solveProbeWorldContact(ch, this._ptChestTop, 0.138, true);
-    this.solveProbeWorldContact(ch, this._vecChestToLSh, 0.078, false);
-    this.solveProbeWorldContact(ch, this._vecChestToRSh, 0.078, false);
+    this.solveProbeWorldContact(ch, this._vecChestToLSh, 0.078, true);
+    this.solveProbeWorldContact(ch, this._vecChestToRSh, 0.078, true);
 
     // Head (skull center + crown + chin)
     const hd = this.bodies[SEG.HEAD];
     this.solveProbeWorldContact(hd, this._ptZero, 0.115, true);
     this.solveProbeWorldContact(hd, this._ptHeadCrown, 0.095, true);
-    this.solveProbeWorldContact(hd, this._ptHeadChin, 0.078, false);
+    this.solveProbeWorldContact(hd, this._ptHeadChin, 0.078, true);
 
     // Arms (elbows + hands)
-    this.solveProbeWorldContact(this.bodies[SEG.L_UPPER_ARM], this._vecUpperArmBot, 0.048, false);
-    this.solveProbeWorldContact(this.bodies[SEG.L_FORE_ARM], this._ptHandEnd, 0.036, false);
-    this.solveProbeWorldContact(this.bodies[SEG.R_UPPER_ARM], this._vecUpperArmBot, 0.048, false);
-    this.solveProbeWorldContact(this.bodies[SEG.R_FORE_ARM], this._ptHandEnd, 0.036, false);
+    this.solveProbeWorldContact(this.bodies[SEG.L_UPPER_ARM], this._vecUpperArmBot, 0.048, true);
+    this.solveProbeWorldContact(this.bodies[SEG.L_FORE_ARM], this._ptHandEnd, 0.036, true);
+    this.solveProbeWorldContact(this.bodies[SEG.R_UPPER_ARM], this._vecUpperArmBot, 0.048, true);
+    this.solveProbeWorldContact(this.bodies[SEG.R_FORE_ARM], this._ptHandEnd, 0.036, true);
 
     // Legs (knees + ankles + toes)
-    this.solveProbeWorldContact(this.bodies[SEG.L_THIGH], this._vecThighBot, 0.064, false);
-    this.solveProbeWorldContact(this.bodies[SEG.L_SHIN], this._ptFootAnkle, 0.068, false);
-    this.solveProbeWorldContact(this.bodies[SEG.L_SHIN], this._ptFootToe, 0.044, false);
-    this.solveProbeWorldContact(this.bodies[SEG.R_THIGH], this._vecThighBot, 0.064, false);
-    this.solveProbeWorldContact(this.bodies[SEG.R_SHIN], this._ptFootAnkle, 0.068, false);
-    this.solveProbeWorldContact(this.bodies[SEG.R_SHIN], this._ptFootToe, 0.044, false);
+    this.solveProbeWorldContact(this.bodies[SEG.L_THIGH], this._vecThighBot, 0.064, true);
+    this.solveProbeWorldContact(this.bodies[SEG.L_SHIN], this._ptFootAnkle, 0.068, true);
+    this.solveProbeWorldContact(this.bodies[SEG.L_SHIN], this._ptFootToe, 0.044, true);
+    this.solveProbeWorldContact(this.bodies[SEG.R_THIGH], this._vecThighBot, 0.064, true);
+    this.solveProbeWorldContact(this.bodies[SEG.R_SHIN], this._ptFootAnkle, 0.068, true);
+    this.solveProbeWorldContact(this.bodies[SEG.R_SHIN], this._ptFootToe, 0.044, true);
   }
 
   private solveXPBDConstraints(): void {
@@ -1386,12 +1880,12 @@ export class ActiveHumanoidRagdoll {
       this.solveBallJoint(SEG.R_THIGH, this._vecThighBot, SEG.R_SHIN, this._vecShinTop);
 
       // 2. Anatomical angular joint limits
-      this.solveConeTwistJoint(SEG.PELVIS, SEG.CHEST, this._axisUp, 0.62, 0.34, 0.44, 0.44, 0, -0.38, 0.38);
-      this.solveConeTwistJoint(SEG.CHEST, SEG.HEAD, this._axisUp, 0.68, 0.52, 0.56, 0.56, 0, -0.68, 0.68);
-      this.solveConeTwistJoint(SEG.CHEST, SEG.L_UPPER_ARM, this._axisDown, 1.75, 0.68, 1.95, 0.85, 1, -0.95, 0.95);
-      this.solveConeTwistJoint(SEG.CHEST, SEG.R_UPPER_ARM, this._axisDown, 1.75, 0.68, 1.95, 0.85, -1, -0.95, 0.95);
-      this.solveConeTwistJoint(SEG.PELVIS, SEG.L_THIGH, this._axisDown, 1.82, 0.44, 0.82, 0.28, 1, -0.42, 0.42);
-      this.solveConeTwistJoint(SEG.PELVIS, SEG.R_THIGH, this._axisDown, 1.82, 0.44, 0.82, 0.28, -1, -0.42, 0.42);
+      this.solveConeTwistJoint(SEG.PELVIS, SEG.CHEST, this._axisUp, 0.72, 0.42, 0.5, 0.5, 0, -0.45, 0.45);
+      this.solveConeTwistJoint(SEG.CHEST, SEG.HEAD, this._axisUp, 0.76, 0.58, 0.62, 0.62, 0, -0.72, 0.72);
+      this.solveConeTwistJoint(SEG.CHEST, SEG.L_UPPER_ARM, this._axisDown, 1.85, 1.05, 2.05, 0.9, 1, -1.05, 1.05);
+      this.solveConeTwistJoint(SEG.CHEST, SEG.R_UPPER_ARM, this._axisDown, 1.85, 1.05, 2.05, 0.9, -1, -1.05, 1.05);
+      this.solveConeTwistJoint(SEG.PELVIS, SEG.L_THIGH, this._axisDown, 1.9, 0.48, 0.88, 0.3, 1, -0.45, 0.45);
+      this.solveConeTwistJoint(SEG.PELVIS, SEG.R_THIGH, this._axisDown, 1.9, 0.48, 0.88, 0.3, -1, -0.45, 0.45);
 
       // 1-DOF Elbow & Knee hinges (never hyperextend backward!)
       this.solveHingeJoint(SEG.L_UPPER_ARM, SEG.L_FORE_ARM, -2.35, -0.05);
@@ -1453,16 +1947,18 @@ export class ActiveHumanoidRagdoll {
       }
 
       if (b.touchedGround) {
-        // Heavy GTA zero-bounce ground thud + strong Coulomb friction
+        // GTA 5 velocity-dependent ground friction: fast impacts slide & tumble before Coulomb friction settles
         const maxBounce =
           this.mode === 'LIMP' && b.preVel.y < -4.2
-            ? Math.min(0.42, -b.preVel.y * 0.055)
-            : 0.025;
+            ? Math.min(0.42, -b.preVel.y * 0.044)
+            : 0.02;
         if (b.vel.y > maxBounce) {
           b.vel.y = maxBounce;
         }
-        const dragLin = Math.exp(-10.5 * dt);
-        const dragAng = Math.exp(-12.5 * dt);
+        const hSpd = Math.hypot(b.vel.x, b.vel.z);
+        const slideT = THREE.MathUtils.clamp((hSpd - 0.8) / 3.5, 0, 1);
+        const dragLin = Math.exp(-THREE.MathUtils.lerp(8.8, 3.4, slideT) * dt);
+        const dragAng = Math.exp(-THREE.MathUtils.lerp(9.6, 3.8, slideT) * dt);
         b.vel.x *= dragLin;
         b.vel.z *= dragLin;
         b.angVel.multiplyScalar(dragAng);
@@ -1567,7 +2063,9 @@ export interface PlayerRagdollState {
   startY: number;
   dirX: number;
   dirZ: number;
-  fallDamageApplied: boolean;
+  damageArmed: boolean;
+  lastImpactFloorY: number;
+  airborneSinceImpactTime: number;
   peakDownSpeed: number;
 }
 
@@ -1575,11 +2073,10 @@ export interface PlayerRagdollStepCallbacks {
   getFloorHeightUnder: (x: number, z: number, currentY: number) => { y: number; surface: SurfaceType };
   onFallDamage: (impactSpeed: number, surface: SurfaceType) => void;
   onFloorImpact: (x: number, floorY: number, z: number, slapScale: number) => void;
-  onWastedTimeout: () => void;
   onRecovered: (pelvisX: number, floorY: number, pelvisZ: number, recoveredYaw: number) => void;
 }
 
-export type PlayerRagdollStepResult = 'ACTIVE' | 'WASTED_RESET' | 'RECOVERED';
+export type PlayerRagdollStepResult = 'ACTIVE' | 'RECOVERED';
 
 /**
  * Unified Ragdoll Engine service accessed by gameplay controllers and world entities.
@@ -1599,7 +2096,9 @@ export class RagdollEngine {
     startY: 0,
     dirX: 1,
     dirZ: 0,
-    fallDamageApplied: false,
+    damageArmed: false,
+    lastImpactFloorY: 0,
+    airborneSinceImpactTime: 0,
     peakDownSpeed: 0,
   };
 
@@ -1641,7 +2140,9 @@ export class RagdollEngine {
     this.playerState.recoverDuration = RAGDOLL_RECOVER_DURATION;
     this.playerState.impactSpeed = 0;
     this.playerState.startY = 0;
-    this.playerState.fallDamageApplied = false;
+    this.playerState.damageArmed = false;
+    this.playerState.lastImpactFloorY = 0;
+    this.playerState.airborneSinceImpactTime = 0;
     this.playerState.peakDownSpeed = 0;
   }
 
@@ -1656,7 +2157,8 @@ export class RagdollEngine {
     fallVelY: number,
     fallVelZ: number,
     wasted: boolean,
-    damageAlreadyApplied: boolean
+    damageAlreadyApplied: boolean,
+    wallSlam = false
   ): void {
     const len = Math.hypot(dirX, dirZ);
     const nx = len > 1e-4 ? dirX / len : Math.sin(currentRotation);
@@ -1671,8 +2173,11 @@ export class RagdollEngine {
     this.playerState.recoverDuration = RAGDOLL_RECOVER_DURATION;
     this.playerState.impactSpeed = 0;
     this.playerState.startY = pos.y;
-    this.playerState.fallDamageApplied = damageAlreadyApplied;
-    this.playerState.peakDownSpeed = Math.max(0, -fallVelY);
+    // If damage/wall-bang was already applied at entry, lock until body drops onto a genuinely lower floor
+    this.playerState.damageArmed = !damageAlreadyApplied;
+    this.playerState.lastImpactFloorY = pos.y;
+    this.playerState.airborneSinceImpactTime = damageAlreadyApplied ? 0 : 0.35;
+    this.playerState.peakDownSpeed = damageAlreadyApplied ? 0 : Math.max(0, -fallVelY);
 
     joints.root.position.set(pos.x, pos.y, pos.z);
     joints.root.rotation.y = currentRotation;
@@ -1683,7 +2188,8 @@ export class RagdollEngine {
       nx,
       nz,
       currentRotation,
-      !wasted
+      !wasted,
+      wallSlam
     );
   }
 
@@ -1692,7 +2198,7 @@ export class RagdollEngine {
     dt: number,
     pos: THREE.Vector3,
     vel: THREE.Vector3,
-    rotationRef: { currentRotation: number; surface: SurfaceType; grounded: boolean; wastedTimer: number },
+    rotationRef: { currentRotation: number; surface: SurfaceType; grounded: boolean },
     dummies: FightingDummy[],
     wasted: boolean,
     callbacks: PlayerRagdollStepCallbacks
@@ -1713,30 +2219,51 @@ export class RagdollEngine {
     playerRagdoll.step(dt);
     playerRagdoll.getPelvisPosition(this.pelvisTmp);
     playerRagdoll.getCenterOfMassVelocity(vel);
-    this.playerState.peakDownSpeed = Math.max(this.playerState.peakDownSpeed, -vel.y);
 
     const ragFloor = callbacks.getFloorHeightUnder(
       this.pelvisTmp.x,
       this.pelvisTmp.z,
-      this.pelvisTmp.y
+      this.pelvisTmp.y + 0.35
     );
     rotationRef.surface = ragFloor.surface;
     const pelClearance = this.pelvisTmp.y - ragFloor.y;
+    const ragIsAirborne = !playerRagdoll.isGrounded() && pelClearance > 0.65;
+
+    if (this.playerState.damageArmed) {
+      if (!playerRagdoll.isGrounded() || vel.y < -2.0) {
+        this.playerState.peakDownSpeed = Math.max(this.playerState.peakDownSpeed, -vel.y);
+      }
+    } else if (ragIsAirborne && this.pelvisTmp.y < this.playerState.lastImpactFloorY - 0.85) {
+      // Only re-arm fall damage after tumbling off an elevated surface into a lower freefall
+      this.playerState.airborneSinceImpactTime += dt;
+      this.playerState.peakDownSpeed = Math.max(this.playerState.peakDownSpeed, -vel.y);
+      if (this.playerState.airborneSinceImpactTime >= 0.25 && this.playerState.peakDownSpeed > 8.0) {
+        this.playerState.damageArmed = true;
+      }
+    } else if (!ragIsAirborne) {
+      this.playerState.airborneSinceImpactTime = 0;
+      this.playerState.peakDownSpeed = 0;
+    }
+
     const peakSlap = playerRagdoll.consumeImpactPeakSpeed();
     if (peakSlap > 4.2) {
-      if (!this.playerState.fallDamageApplied) {
-        callbacks.onFallDamage(Math.max(peakSlap, this.playerState.peakDownSpeed), ragFloor.surface);
-        this.playerState.fallDamageApplied = true;
+      const totalImpactSpeed = Math.max(peakSlap, this.playerState.peakDownSpeed);
+      if (this.playerState.damageArmed) {
+        callbacks.onFallDamage(totalImpactSpeed, ragFloor.surface);
+        this.playerState.damageArmed = false;
+        this.playerState.lastImpactFloorY = ragFloor.y;
+        this.playerState.airborneSinceImpactTime = 0;
+        this.playerState.peakDownSpeed = 0;
       }
-      if (!this.playerState.onGround) {
-        const slapScale = THREE.MathUtils.clamp((peakSlap - 2.0) / 7.5, 0.55, 1.3);
+      if (!this.playerState.onGround || totalImpactSpeed > 7.5) {
+        const slapScale = THREE.MathUtils.clamp((totalImpactSpeed - 2.0) / 7.5, 0.55, 1.35);
         callbacks.onFloorImpact(this.pelvisTmp.x, ragFloor.y, this.pelvisTmp.z, slapScale);
       }
     }
 
     this.playerState.onGround =
-      playerRagdoll.mode === 'GET_UP' ||
-      (playerRagdoll.mode === 'LIMP' && pelClearance < 0.48);
+      playerRagdoll.isGrounded() &&
+      (playerRagdoll.mode === 'GET_UP' || pelClearance < 0.56);
     rotationRef.grounded = this.playerState.onGround;
 
     // Track pelvis smoothly without jarring camera height snaps
@@ -1757,13 +2284,7 @@ export class RagdollEngine {
 
     if (!this.playerState.onGround) {
       this.playerState.airTime += dt;
-    } else if (wasted) {
-      rotationRef.wastedTimer -= dt;
-      if (rotationRef.wastedTimer <= 0) {
-        callbacks.onWastedTimeout();
-        return 'WASTED_RESET';
-      }
-    } else if (playerRagdoll.hasFinishedRecovery()) {
+    } else if (!wasted && playerRagdoll.hasFinishedRecovery()) {
       this.playerState.active = false;
       this.playerState.onGround = false;
       const recoveredYaw = normalizeAngleRad(playerRagdoll.getCurrentYaw());
