@@ -1053,7 +1053,7 @@ export function createSanAndreasWorld(
             deathRagdoll.restoreProceduralRigFrame();
             lastDummyMode = deathRagdoll.mode;
             stance.reset();
-            stance.setHomePosition(standX, standY, standZ, recoveredYaw);
+            stance.setHomePosition(standX, standY, standZ, recoveredYaw, true);
             dummyObj.x = standX;
             dummyObj.z = standZ;
             dummyObj.baseY = standY;

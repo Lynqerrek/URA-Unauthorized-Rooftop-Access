@@ -118,8 +118,13 @@ export class ActiveHumanoidRagdoll {
   private impactStunTimer = 0;
   private postStunTimer = 0;
   private getUpTimer = 0;
-  private readonly getUpDuration = 1.25;
+  private readonly getUpDuration = 1.58;
   private getUpFinishedFlag = false;
+  private getUpSupine = true;
+  private getUpRollSide: 1 | -1 = 1;
+  private getUpAnchorX = 0;
+  private getUpAnchorZ = 0;
+  private getUpFloorY = 0.022;
   private currentYaw: number;
   private impactPeakSpeed = 0;
   private airbornePeakSpeed = 0;
@@ -129,12 +134,20 @@ export class ActiveHumanoidRagdoll {
   private standAnchorX: number;
   private standAnchorZ: number;
   private activeStandClock = 0;
+  private balanceStepPhase = 0;
+
+  private readonly getUpStartPos: THREE.Vector3[] = [];
+  private readonly getUpStartQuat: THREE.Quaternion[] = [];
+  private readonly getUpTargetPos: THREE.Vector3[] = [];
+  private readonly getUpTargetQuat: THREE.Quaternion[] = [];
 
   // Pre-allocated zero-GC scratch math
   private readonly _v1 = new THREE.Vector3();
   private readonly _v2 = new THREE.Vector3();
   private readonly _v3 = new THREE.Vector3();
   private readonly _v4 = new THREE.Vector3();
+  private readonly _vWorkA = new THREE.Vector3();
+  private readonly _vWorkB = new THREE.Vector3();
   private readonly _rA = new THREE.Vector3();
   private readonly _rB = new THREE.Vector3();
   private readonly _pA = new THREE.Vector3();
@@ -157,6 +170,9 @@ export class ActiveHumanoidRagdoll {
   private readonly _qDelta = new THREE.Quaternion();
   private readonly _qId = new THREE.Quaternion();
   private readonly _qStepA = new THREE.Quaternion();
+  private readonly _qWorkA = new THREE.Quaternion();
+  private readonly _qWorkB = new THREE.Quaternion();
+  private readonly _qWorkC = new THREE.Quaternion();
   private readonly _euler = new THREE.Euler(0, 0, 0, 'XYZ');
 
   private readonly _vecPelvisToLumbar = new THREE.Vector3(0, BONE_DIM.PELVIS_TO_LUMBAR_Y, 0);
@@ -238,6 +254,10 @@ export class ActiveHumanoidRagdoll {
         halfLen,
         touchedGround: false,
       });
+      this.getUpStartPos.push(new THREE.Vector3());
+      this.getUpStartQuat.push(new THREE.Quaternion());
+      this.getUpTargetPos.push(new THREE.Vector3());
+      this.getUpTargetQuat.push(new THREE.Quaternion());
     }
 
     this.refreshDynamicOffsetsFromRig();
@@ -292,6 +312,7 @@ export class ActiveHumanoidRagdoll {
     this.impactPeakSpeed = 0;
     this.airbornePeakSpeed = 0;
     this.flailSeed = 0;
+    this.balanceStepPhase = 0;
     this.currentYaw = this.spawnYaw;
     this.standAnchorX = this.spawnX;
     this.standAnchorZ = this.spawnZ;
@@ -615,7 +636,7 @@ export class ActiveHumanoidRagdoll {
     this.syncBonesToRig();
   }
 
-  public restoreProceduralRigFrame(): void {
+  public restoreProceduralRigFrame(preserveCurrentRotations = false): void {
     const j = this.joints;
     const nodeLookup: Record<string, THREE.Object3D> = {
       MotionPivot: j.rollPivot,
@@ -642,8 +663,20 @@ export class ActiveHumanoidRagdoll {
       const obj = nodeLookup[spec.name];
       if (!obj) continue;
       obj.position.set(spec.restPos[0], spec.restPos[1], spec.restPos[2]);
-      obj.rotation.set(0, 0, 0);
-      obj.quaternion.identity();
+      if (!preserveCurrentRotations) {
+        obj.rotation.set(0, 0, 0);
+        obj.quaternion.identity();
+      }
+    }
+
+    if (preserveCurrentRotations) {
+      // Strip world yaw from pelvis quaternion so pelvis stays local under root.rotation.y = currentYaw
+      this._q1.setFromAxisAngle(this._axisUp, this.currentYaw).invert();
+      j.pelvis.quaternion.premultiply(this._q1);
+      j.rollPivot.position.set(0, 0.94, 0);
+      j.rollPivot.rotation.set(0, 0, 0);
+      j.rollPivot.quaternion.identity();
+      j.pelvis.position.set(0, -0.002, 0);
     }
 
     j.contactShadow.position.set(0, 0.015, 0);
@@ -855,19 +888,90 @@ export class ActiveHumanoidRagdoll {
 
     if (this.mode === 'GET_UP') {
       this.getUpTimer += safeDt;
+      const p = THREE.MathUtils.clamp(this.getUpTimer / this.getUpDuration, 0, 1);
+      this.evaluateGetUpTargetPose(p);
+
+      // Run physics early with active get-up PD torques, then blend smoothly (Phys2Anim) into the floor-grounded pose
+      if (p < 0.86) {
+        const subSteps = 2;
+        const subDt = safeDt / subSteps;
+        for (let s = 0; s < subSteps; s++) {
+          this.applyForcesAndDamping(subDt);
+          this.integratePredict(subDt);
+          this.solveXPBDConstraints();
+          this.commitVelocities(subDt);
+        }
+      }
+
+      const startFade = 1 - THREE.MathUtils.smoothstep(p, 0.0, 0.34);
+      const animGuide = THREE.MathUtils.smoothstep(p, 0.02, 0.76);
+      // Softly move from exact fallen start pose -> animated pose during the first 0.34s so start never pops
+      for (let i = 0; i < SEG_COUNT; i++) {
+        const b = this.bodies[i];
+        this._vWorkA.copy(b.pos);
+
+        if (startFade > 0.001) {
+          this._vWorkB.lerpVectors(this.getUpTargetPos[i], this.getUpStartPos[i], startFade);
+          this._qWorkC.slerpQuaternions(this.getUpTargetQuat[i], this.getUpStartQuat[i], startFade);
+        } else {
+          this._vWorkB.copy(this.getUpTargetPos[i]);
+          this._qWorkC.copy(this.getUpTargetQuat[i]);
+        }
+
+        const followRate = THREE.MathUtils.lerp(0.18, 1.0, animGuide);
+        b.pos.lerp(this._vWorkB, followRate);
+        b.quat.slerp(this._qWorkC, followRate).normalize();
+        b.prevPos.copy(b.pos);
+        b.prevQuat.copy(b.quat);
+        b.vel.subVectors(b.pos, this._vWorkA).divideScalar(safeDt);
+        b.angVel.multiplyScalar(1 - animGuide * 0.85);
+        b.touchedGround = true;
+      }
+
+      if (p < 0.92) {
+        this.solveAllWorldContacts();
+      }
+
+      this.computeCenterOfMass();
+      this.lastGroundCheckY = this.sampleLocalGround(pel.pos.x, pel.pos.z, pel.pos.y + 0.35, 0.35);
+      const pelClearance = pel.pos.y - this.lastGroundCheckY;
+      let anyTouchedNow = false;
+      for (let i = 0; i < SEG_COUNT; i++) {
+        if (this.bodies[i].touchedGround) anyTouchedNow = true;
+      }
+
+      // Drop back to LIMP if rolled off a tall ledge during early get-up
+      if (!anyTouchedNow && pelClearance > 1.32 && p < 0.72) {
+        this.mode = 'LIMP';
+        this.getUpTimer = 0;
+        this.anyGroundTouched = false;
+        this.syncBonesToRig();
+        return;
+      }
+
       if (this.getUpTimer >= this.getUpDuration) {
-        const clampedX = THREE.MathUtils.clamp(pel.pos.x, -44, 44);
-        const clampedZ = THREE.MathUtils.clamp(pel.pos.z, -44, 44);
-        this.snapBodiesToIdleStand(clampedX, clampedZ, this.currentYaw);
+        const finalPelX = THREE.MathUtils.clamp(this.getUpTargetPos[SEG.PELVIS].x, -44, 44);
+        const finalPelZ = THREE.MathUtils.clamp(this.getUpTargetPos[SEG.PELVIS].z, -44, 44);
+        for (let i = 0; i < SEG_COUNT; i++) {
+          const b = this.bodies[i];
+          b.pos.copy(this.getUpTargetPos[i]);
+          b.prevPos.copy(b.pos);
+          b.quat.copy(this.getUpTargetQuat[i]);
+          b.prevQuat.copy(b.quat);
+          b.vel.set(0, 0, 0);
+          b.angVel.set(0, 0, 0);
+          b.touchedGround = true;
+        }
         if (this.returnToActiveStand) {
-          this.standAnchorX = clampedX;
-          this.standAnchorZ = clampedZ;
+          this.standAnchorX = finalPelX;
+          this.standAnchorZ = finalPelZ;
           this.mode = 'ACTIVE_STAND';
           this.getUpTimer = 0;
           this.limpTimer = 0;
           this.limpSettleTimer = 0;
           this.impactStunTimer = 0;
           this.postStunTimer = 0;
+          this.balanceStepPhase = 0;
           this.anyGroundTouched = true;
         } else {
           this.getUpFinishedFlag = true;
@@ -875,6 +979,9 @@ export class ActiveHumanoidRagdoll {
         this.syncBonesToRig();
         return;
       }
+
+      this.syncBonesToRig();
+      return;
     }
 
     const subSteps = 2;
@@ -904,30 +1011,34 @@ export class ActiveHumanoidRagdoll {
       this.anyGroundTouched = anyTouchedNow;
       this._v1.set(0, 1, 0).applyQuaternion(this.bodies[SEG.CHEST].quat);
       const chestUpY = this._v1.y;
-      if (chestUpY > 0.88 && this._comVel.lengthSq() < 2.2) {
+      const horizSpd = Math.hypot(this._comVel.x, this._comVel.z);
+      if (horizSpd > 0.22 || chestUpY < 0.96) {
+        this.balanceStepPhase += (2.8 + horizSpd * 4.5) * safeDt;
+      }
+      if (chestUpY > 0.89 && this._comVel.lengthSq() < 1.6) {
         this.standAnchorX = THREE.MathUtils.clamp(
-          THREE.MathUtils.damp(this.standAnchorX, pel.pos.x, 0.75, safeDt),
+          THREE.MathUtils.damp(this.standAnchorX, pel.pos.x, 0.9, safeDt),
           -44,
           44
         );
         this.standAnchorZ = THREE.MathUtils.clamp(
-          THREE.MathUtils.damp(this.standAnchorZ, pel.pos.z, 0.75, safeDt),
+          THREE.MathUtils.damp(this.standAnchorZ, pel.pos.z, 0.9, safeDt),
           -44,
           44
         );
       }
       if (
-        chestUpY < 0.62 ||
-        pelClearance < 0.56 ||
+        chestUpY < 0.56 ||
+        pelClearance < 0.54 ||
         pelClearance > 1.38 ||
-        this._comVel.lengthSq() > 4.4 * 4.4
+        this._comVel.lengthSq() > 4.2 * 4.2
       ) {
         this.mode = 'LIMP';
         this.limpTimer = 0;
         this.limpSettleTimer = 0;
         this.limpAirTime = pelClearance > 1.25 ? 0.1 : 0;
         this.anyGroundTouched = false;
-        this.impactStunTimer = 0.36;
+        this.impactStunTimer = 0.34;
         this.postStunTimer = 0;
         this.flailSeed = (Math.abs(this.currentYaw) * 3.7 + Math.abs(pel.vel.x - pel.vel.z)) % (Math.PI * 2);
       }
@@ -936,15 +1047,11 @@ export class ActiveHumanoidRagdoll {
     }
 
     // If the body rolled off an elevated ledge/tree into open air, drop back into active freefall ragdoll
-    if (!anyTouchedNow && (this.mode === 'GET_UP' ? pelClearance > 1.25 : pelClearance > 0.56)) {
+    if (!anyTouchedNow && pelClearance > 0.56) {
       this.anyGroundTouched = false;
       this.limpSettleTimer = 0;
       this.postStunTimer = 0;
       this.limpAirTime += safeDt;
-      if (this.mode === 'GET_UP') {
-        this.mode = 'LIMP';
-        this.getUpTimer = 0;
-      }
     } else if (anyTouchedNow) {
       if (!wasGroundedBeforeStep) {
         const impactSpd = Math.max(this.impactPeakSpeed, this.airbornePeakSpeed);
@@ -995,9 +1102,7 @@ export class ActiveHumanoidRagdoll {
         this.limpTimer > 1.15 &&
         (this.limpSettleTimer > 0.42 || (this.limpTimer > 2.65 && maxSpdSq < 1.1))
       ) {
-        this.mode = 'GET_UP';
-        this.getUpTimer = 0;
-        this.currentYaw = this.extractSettledYaw(this.currentYaw);
+        this.beginGetUp();
       }
     }
 
@@ -1020,20 +1125,342 @@ export class ActiveHumanoidRagdoll {
     this._comVel.multiplyScalar(invM);
   }
 
-  private extractSettledYaw(fallbackYaw: number): number {
-    // Derive upright facing from chest/pelvis forward projected horizontally
+  private beginGetUp(): void {
+    const pel = this.bodies[SEG.PELVIS];
     const ch = this.bodies[SEG.CHEST];
+
+    // Evaluate prone vs. supine and which side shoulder is raised
+    this._v1.set(0, 0, 1).applyQuaternion(ch.quat); // chest forward normal
+    this.getUpSupine = this._v1.y > 0.06;
+
+    this._v2.set(1, 0, 0).applyQuaternion(ch.quat); // chest left vector
+    this.getUpRollSide = this._v2.y >= 0 ? 1 : -1;
+
+    this.currentYaw = this.extractSettledYaw(this.currentYaw, this.getUpSupine);
+    this.getUpAnchorX = THREE.MathUtils.clamp(pel.pos.x, -44, 44);
+    this.getUpAnchorZ = THREE.MathUtils.clamp(pel.pos.z, -44, 44);
+    this.getUpFloorY = this.sampleLocalGround(
+      this.getUpAnchorX,
+      this.getUpAnchorZ,
+      pel.pos.y + 0.45,
+      0.35
+    );
+
+    for (let i = 0; i < SEG_COUNT; i++) {
+      this.getUpStartPos[i].copy(this.bodies[i].pos);
+      this.getUpStartQuat[i].copy(this.bodies[i].quat);
+    }
+
+    this.mode = 'GET_UP';
+    this.getUpTimer = 0;
+    this.getUpFinishedFlag = false;
+  }
+
+  private extractSettledYaw(fallbackYaw: number, isSupine = true): number {
+    const ch = this.bodies[SEG.CHEST];
+    // When lying flat, spine axis (+Y) defines ground orientation cleanly:
+    // Supine stands up facing toward feet (-chestUp); Prone pushes up facing toward head (+chestUp).
+    this._v1.set(0, 1, 0).applyQuaternion(ch.quat);
+    const upHorizSq = this._v1.x * this._v1.x + this._v1.z * this._v1.z;
+    if (upHorizSq > 0.16) {
+      const sign = isSupine ? -1 : 1;
+      return Math.atan2(this._v1.x * sign, this._v1.z * sign);
+    }
     this._v1.set(0, 0, 1).applyQuaternion(ch.quat);
     this._v1.y = 0;
     if (this._v1.lengthSq() > 0.08) {
       return Math.atan2(this._v1.x, this._v1.z);
     }
-    this._v1.set(0, 1, 0).applyQuaternion(ch.quat);
-    this._v1.y = 0;
-    if (this._v1.lengthSq() > 0.08) {
-      return Math.atan2(this._v1.x, this._v1.z);
-    }
     return fallbackYaw;
+  }
+
+  private evaluateGetUpTargetPose(p: number): void {
+    const s = this.getUpRollSide;
+    // Keyframe pose table: [pelPitch, pelRoll, pelYaw, chestPitch, chestYaw, chestRoll, headPitch, headYaw,
+    //                       lShX, lShZ, lElbX, rShX, rShZ, rElbX, lHipX, lHipZ, lKneeX, rHipX, rHipZ, rKneeX, stepFwd]
+    // Note: Rig conventions (+X Left, +Y Up, +Z Fwd):
+    //   torso +X pitches head Fwd, -X pitches Back; limbs -X swing Fwd, +X swing Back;
+    //   elbow -X flexes Fwd; knee +X flexes Back; L limb +Z outward, R limb -Z outward.
+    type KeyPose = [
+      number, number, number,
+      number, number, number,
+      number, number,
+      number, number, number,
+      number, number, number,
+      number, number, number,
+      number, number, number,
+      number
+    ];
+
+    const supineFrames: Array<{ t: number; v: KeyPose }> = [
+      {
+        t: 0.0,
+        v: [
+          -1.42, s * 0.14, 0,
+          0.16, -s * 0.08, -s * 0.08,
+          0.24, 0,
+          -0.32, 0.34, -0.52,
+          -0.32, -0.34, -0.52,
+          -0.22, 0.10, 0.40,
+          -0.18, -0.10, 0.34,
+          0.0,
+        ],
+      },
+      {
+        t: 0.24,
+        v: [
+          -0.78, s * 0.30, -s * 0.22,
+          0.56, -s * 0.18, -s * 0.14,
+          0.34, s * 0.14,
+          s > 0 ? -1.08 : 0.62, s > 0 ? 0.18 : 0.48, s > 0 ? -0.82 : -0.42,
+          s > 0 ? 0.62 : -1.08, s > 0 ? -0.48 : -0.18, s > 0 ? -0.42 : -0.82,
+          s > 0 ? -1.48 : -1.05, s > 0 ? 0.12 : 0.32, s > 0 ? 1.65 : 1.98,
+          s > 0 ? -1.05 : -1.48, s > 0 ? -0.32 : -0.12, s > 0 ? 1.98 : 1.65,
+          0.06,
+        ],
+      },
+      {
+        t: 0.50,
+        v: [
+          0.44, s * 0.08, -s * 0.12,
+          0.38, s * 0.10, -s * 0.06,
+          -0.36, 0,
+          s > 0 ? -0.78 : 0.22, s > 0 ? 0.22 : 0.42, s > 0 ? -0.58 : -0.22,
+          s > 0 ? 0.22 : -0.78, s > 0 ? -0.42 : -0.22, s > 0 ? -0.22 : -0.58,
+          s > 0 ? -1.42 : -0.45, s > 0 ? 0.08 : 0.14, s > 0 ? 1.62 : 1.48,
+          s > 0 ? -0.45 : -1.42, s > 0 ? -0.14 : -0.08, s > 0 ? 1.48 : 1.62,
+          0.22,
+        ],
+      },
+      {
+        t: 0.76,
+        v: [
+          0.28, 0, -0.06,
+          0.22, 0.05, 0,
+          -0.22, 0,
+          -0.34, 0.20, -0.62,
+          -0.28, -0.20, -0.56,
+          s > 0 ? -0.86 : -0.48, 0.05, s > 0 ? 1.18 : 0.88,
+          s > 0 ? -0.48 : -0.86, -0.05, s > 0 ? 0.88 : 1.18,
+          0.30,
+        ],
+      },
+      {
+        t: 1.0,
+        v: [
+          0, 0, -0.11,
+          0.034, 0.11, 0,
+          0, 0.03,
+          0.025, 0.08, -0.26,
+          -0.035, -0.08, -0.22,
+          -0.055, 0.024, 0.10,
+          0.055, -0.024, 0.07,
+          0.32,
+        ],
+      },
+    ];
+
+    const proneFrames: Array<{ t: number; v: KeyPose }> = [
+      {
+        t: 0.0,
+        v: [
+          1.42, s * 0.14, 0,
+          -0.16, 0, -s * 0.08,
+          -0.36, -s * 0.16,
+          -1.15, 0.44, -1.62,
+          -1.15, -0.44, -1.62,
+          0.06, 0.08, 0.22,
+          0.08, -0.08, 0.28,
+          0.0,
+        ],
+      },
+      {
+        t: 0.24,
+        v: [
+          0.92, s * 0.10, s * 0.10,
+          -0.24, -s * 0.10, -s * 0.06,
+          -0.44, 0,
+          -1.08, 0.24, -0.72,
+          -1.08, -0.24, -0.72,
+          s > 0 ? -1.04 : -0.18, 0.14, s > 0 ? 1.72 : 0.95,
+          s > 0 ? -0.18 : -1.04, -0.14, s > 0 ? 0.95 : 1.72,
+          0.04,
+        ],
+      },
+      {
+        t: 0.50,
+        v: [
+          0.54, 0, -s * 0.12,
+          0.34, s * 0.10, 0,
+          -0.44, 0,
+          -0.68, 0.24, -0.48,
+          -0.64, -0.24, -0.48,
+          s > 0 ? -1.42 : 0.12, 0.08, s > 0 ? 1.62 : 0.68,
+          s > 0 ? 0.12 : -1.42, -0.08, s > 0 ? 0.68 : 1.62,
+          0.14,
+        ],
+      },
+      {
+        t: 0.76,
+        v: [
+          0.28, 0, -0.06,
+          0.22, 0.05, 0,
+          -0.22, 0,
+          -0.32, 0.18, -0.58,
+          -0.28, -0.18, -0.54,
+          s > 0 ? -0.82 : -0.45, 0.05, s > 0 ? 1.15 : 0.85,
+          s > 0 ? -0.45 : -0.82, -0.05, s > 0 ? 0.85 : 1.15,
+          0.22,
+        ],
+      },
+      {
+        t: 1.0,
+        v: [
+          0, 0, -0.11,
+          0.034, 0.11, 0,
+          0, 0.03,
+          0.025, 0.08, -0.26,
+          -0.035, -0.08, -0.22,
+          -0.055, 0.024, 0.10,
+          0.055, -0.024, 0.07,
+          0.24,
+        ],
+      },
+    ];
+
+    const frames = this.getUpSupine ? supineFrames : proneFrames;
+    const clampedP = THREE.MathUtils.clamp(p, 0, 1);
+    let f0 = frames[0];
+    let f1 = frames[frames.length - 1];
+    let localU = 1;
+    for (let i = 0; i < frames.length - 1; i++) {
+      if (clampedP >= frames[i].t && clampedP <= frames[i + 1].t) {
+        f0 = frames[i];
+        f1 = frames[i + 1];
+        const span = Math.max(1e-4, f1.t - f0.t);
+        const rawU = (clampedP - f0.t) / span;
+        localU = rawU * rawU * (3 - 2 * rawU);
+        break;
+      }
+    }
+
+    const lerpK = (idx: number) => THREE.MathUtils.lerp(f0.v[idx], f1.v[idx], localU);
+    const pelPitch = lerpK(0);
+    const pelRoll = lerpK(1);
+    const pelYaw = lerpK(2);
+    const chestPitch = lerpK(3);
+    const chestYaw = lerpK(4);
+    const chestRoll = lerpK(5);
+    const headPitch = lerpK(6);
+    const headYaw = lerpK(7);
+    const lShX = lerpK(8);
+    const lShZ = lerpK(9);
+    const lElbX = lerpK(10);
+    const rShX = lerpK(11);
+    const rShZ = lerpK(12);
+    const rElbX = lerpK(13);
+    const lHipX = lerpK(14);
+    const lHipZ = lerpK(15);
+    const lKneeX = lerpK(16);
+    const rHipX = lerpK(17);
+    const rHipZ = lerpK(18);
+    const rKneeX = lerpK(19);
+    const stepFwd = lerpK(20);
+
+    const pelX = THREE.MathUtils.clamp(this.getUpAnchorX + Math.sin(this.currentYaw) * stepFwd, -44, 44);
+    const pelZ = THREE.MathUtils.clamp(this.getUpAnchorZ + Math.cos(this.currentYaw) * stepFwd, -44, 44);
+
+    // 1. Pelvis world transform (origin Y=0 before floor-grounding shift)
+    this._qWorkA.setFromAxisAngle(this._axisUp, this.currentYaw);
+    this._euler.set(pelPitch, pelYaw, pelRoll, 'YXZ');
+    this._qWorkB.setFromEuler(this._euler);
+    this.getUpTargetPos[SEG.PELVIS].set(pelX, 0, pelZ);
+    this.getUpTargetQuat[SEG.PELVIS].multiplyQuaternions(this._qWorkA, this._qWorkB);
+
+    // 2. Chest
+    this._euler.set(chestPitch, chestYaw, chestRoll, 'YXZ');
+    this._qWorkB.setFromEuler(this._euler);
+    this.getUpTargetQuat[SEG.CHEST].multiplyQuaternions(this.getUpTargetQuat[SEG.PELVIS], this._qWorkB);
+    this._vWorkA.copy(this._vecPelvisToLumbar).applyQuaternion(this.getUpTargetQuat[SEG.PELVIS]);
+    this._vWorkB.copy(this._vecChestToLumbar).applyQuaternion(this.getUpTargetQuat[SEG.CHEST]);
+    this.getUpTargetPos[SEG.CHEST]
+      .copy(this.getUpTargetPos[SEG.PELVIS])
+      .add(this._vWorkA)
+      .sub(this._vWorkB);
+
+    // 3. Head
+    this._euler.set(headPitch, headYaw, 0, 'YXZ');
+    this._qWorkB.setFromEuler(this._euler);
+    this.getUpTargetQuat[SEG.HEAD].multiplyQuaternions(this.getUpTargetQuat[SEG.CHEST], this._qWorkB);
+    this._vWorkA.copy(this._vecChestToNeck).applyQuaternion(this.getUpTargetQuat[SEG.CHEST]);
+    this._vWorkB.copy(this._vecHeadToNeck).applyQuaternion(this.getUpTargetQuat[SEG.HEAD]);
+    this.getUpTargetPos[SEG.HEAD]
+      .copy(this.getUpTargetPos[SEG.CHEST])
+      .add(this._vWorkA)
+      .sub(this._vWorkB);
+
+    // Helper to chain child bone via ball pivot
+    const placeChild = (
+      parentIdx: number,
+      childIdx: number,
+      localPivotParent: THREE.Vector3,
+      localPivotChild: THREE.Vector3,
+      rx: number,
+      ry: number,
+      rz: number
+    ) => {
+      this._euler.set(rx, ry, rz, 'XYZ');
+      this._qWorkB.setFromEuler(this._euler);
+      this.getUpTargetQuat[childIdx].multiplyQuaternions(this.getUpTargetQuat[parentIdx], this._qWorkB);
+      this._vWorkA.copy(localPivotParent).applyQuaternion(this.getUpTargetQuat[parentIdx]);
+      this._vWorkB.copy(localPivotChild).applyQuaternion(this.getUpTargetQuat[childIdx]);
+      this.getUpTargetPos[childIdx]
+        .copy(this.getUpTargetPos[parentIdx])
+        .add(this._vWorkA)
+        .sub(this._vWorkB);
+    };
+
+    // 4. Arms
+    placeChild(SEG.CHEST, SEG.L_UPPER_ARM, this._vecChestToLSh, this._vecUpperArmTop, lShX, 0, lShZ);
+    placeChild(SEG.L_UPPER_ARM, SEG.L_FORE_ARM, this._vecUpperArmBot, this._vecForeArmTop, lElbX, 0, 0);
+    placeChild(SEG.CHEST, SEG.R_UPPER_ARM, this._vecChestToRSh, this._vecUpperArmTop, rShX, 0, rShZ);
+    placeChild(SEG.R_UPPER_ARM, SEG.R_FORE_ARM, this._vecUpperArmBot, this._vecForeArmTop, rElbX, 0, 0);
+
+    // 5. Legs
+    placeChild(SEG.PELVIS, SEG.L_THIGH, this._vecPelvisToLHip, this._vecThighTop, lHipX, 0, lHipZ);
+    placeChild(SEG.L_THIGH, SEG.L_SHIN, this._vecThighBot, this._vecShinTop, lKneeX, 0, 0);
+    placeChild(SEG.PELVIS, SEG.R_THIGH, this._vecPelvisToRHip, this._vecThighTop, rHipX, 0, rHipZ);
+    placeChild(SEG.R_THIGH, SEG.R_SHIN, this._vecThighBot, this._vecShinTop, rKneeX, 0, 0);
+
+    // 6. Ground-anchor vertically onto floorY so supporting feet/knees/hands stay planted on the ground
+    let minContactY = Infinity;
+    const probeMin = (idx: number, localPt: THREE.Vector3, radius: number) => {
+      this._vWorkA.copy(localPt).applyQuaternion(this.getUpTargetQuat[idx]).add(this.getUpTargetPos[idx]);
+      const y = this._vWorkA.y - radius;
+      if (y < minContactY) minContactY = y;
+    };
+
+    probeMin(SEG.L_SHIN, this._ptFootAnkle, BONE_DIM.SOLE_HEIGHT);
+    probeMin(SEG.R_SHIN, this._ptFootAnkle, BONE_DIM.SOLE_HEIGHT);
+    probeMin(SEG.L_THIGH, this._vecThighBot, 0.064);
+    probeMin(SEG.R_THIGH, this._vecThighBot, 0.064);
+    if (clampedP < 0.62) {
+      probeMin(SEG.L_FORE_ARM, this._ptHandEnd, 0.036);
+      probeMin(SEG.R_FORE_ARM, this._ptHandEnd, 0.036);
+      probeMin(SEG.L_UPPER_ARM, this._vecUpperArmBot, 0.048);
+      probeMin(SEG.R_UPPER_ARM, this._vecUpperArmBot, 0.048);
+    }
+    if (clampedP < 0.45) {
+      probeMin(SEG.PELVIS, this._ptZero, 0.115);
+      probeMin(SEG.CHEST, this._ptChestBot, 0.132);
+      probeMin(SEG.CHEST, this._ptChestTop, 0.138);
+    }
+
+    const floorY = this.sampleLocalGround(pelX, pelZ, this.getUpFloorY + 0.45, 0.35);
+    const shiftY = floorY - minContactY;
+    for (let i = 0; i < SEG_COUNT; i++) {
+      this.getUpTargetPos[i].y += shiftY;
+    }
   }
 
   private snapBodiesToIdleStand(cx: number, cz: number, yaw: number): void {
@@ -1138,31 +1565,43 @@ export class ActiveHumanoidRagdoll {
       b.angVel.multiplyScalar(angAirDrag);
     }
 
-    // GTA 5 Euphoria viscoelastic joint tone: whippy/loose on impact shock, natural muscle tension on recovery
-    if (this.mode !== 'LIMP') {
-      const jd = 12.0;
+    // GTA 5 Euphoria viscoelastic joint tone: whippy/loose on impact shock, responsive during get-up/balance
+    if (this.mode === 'ACTIVE_STAND') {
+      const jd = 10.5;
       this.applyViscousJointDamping(SEG.PELVIS, SEG.CHEST, jd, dt);
       this.applyViscousJointDamping(SEG.CHEST, SEG.HEAD, jd * 0.9, dt);
-      this.applyViscousJointDamping(SEG.CHEST, SEG.L_UPPER_ARM, jd * 0.78, dt);
-      this.applyViscousJointDamping(SEG.L_UPPER_ARM, SEG.L_FORE_ARM, jd * 0.85, dt);
-      this.applyViscousJointDamping(SEG.CHEST, SEG.R_UPPER_ARM, jd * 0.78, dt);
-      this.applyViscousJointDamping(SEG.R_UPPER_ARM, SEG.R_FORE_ARM, jd * 0.85, dt);
-      this.applyViscousJointDamping(SEG.PELVIS, SEG.L_THIGH, jd * 0.92, dt);
-      this.applyViscousJointDamping(SEG.L_THIGH, SEG.L_SHIN, jd * 0.9, dt);
-      this.applyViscousJointDamping(SEG.PELVIS, SEG.R_THIGH, jd * 0.92, dt);
-      this.applyViscousJointDamping(SEG.R_THIGH, SEG.R_SHIN, jd * 0.9, dt);
+      this.applyViscousJointDamping(SEG.CHEST, SEG.L_UPPER_ARM, jd * 0.72, dt);
+      this.applyViscousJointDamping(SEG.L_UPPER_ARM, SEG.L_FORE_ARM, jd * 0.78, dt);
+      this.applyViscousJointDamping(SEG.CHEST, SEG.R_UPPER_ARM, jd * 0.72, dt);
+      this.applyViscousJointDamping(SEG.R_UPPER_ARM, SEG.R_FORE_ARM, jd * 0.78, dt);
+      this.applyViscousJointDamping(SEG.PELVIS, SEG.L_THIGH, jd * 0.85, dt);
+      this.applyViscousJointDamping(SEG.L_THIGH, SEG.L_SHIN, jd * 0.82, dt);
+      this.applyViscousJointDamping(SEG.PELVIS, SEG.R_THIGH, jd * 0.85, dt);
+      this.applyViscousJointDamping(SEG.R_THIGH, SEG.R_SHIN, jd * 0.82, dt);
+    } else if (this.mode === 'GET_UP') {
+      const jd = 3.2;
+      this.applyViscousJointDamping(SEG.PELVIS, SEG.CHEST, jd, dt);
+      this.applyViscousJointDamping(SEG.CHEST, SEG.HEAD, jd * 0.85, dt);
+      this.applyViscousJointDamping(SEG.CHEST, SEG.L_UPPER_ARM, jd * 0.7, dt);
+      this.applyViscousJointDamping(SEG.L_UPPER_ARM, SEG.L_FORE_ARM, jd * 0.75, dt);
+      this.applyViscousJointDamping(SEG.CHEST, SEG.R_UPPER_ARM, jd * 0.7, dt);
+      this.applyViscousJointDamping(SEG.R_UPPER_ARM, SEG.R_FORE_ARM, jd * 0.75, dt);
+      this.applyViscousJointDamping(SEG.PELVIS, SEG.L_THIGH, jd * 0.8, dt);
+      this.applyViscousJointDamping(SEG.L_THIGH, SEG.L_SHIN, jd * 0.75, dt);
+      this.applyViscousJointDamping(SEG.PELVIS, SEG.R_THIGH, jd * 0.8, dt);
+      this.applyViscousJointDamping(SEG.R_THIGH, SEG.R_SHIN, jd * 0.75, dt);
     } else {
       const stunned = this.impactStunTimer > 0;
-      this.applyViscousJointDamping(SEG.PELVIS, SEG.CHEST, stunned ? 4.4 : 6.2, dt);
-      this.applyViscousJointDamping(SEG.CHEST, SEG.HEAD, stunned ? 2.6 : 3.8, dt);
-      this.applyViscousJointDamping(SEG.CHEST, SEG.L_UPPER_ARM, stunned ? 2.2 : 3.4, dt);
-      this.applyViscousJointDamping(SEG.L_UPPER_ARM, SEG.L_FORE_ARM, stunned ? 2.0 : 3.0, dt);
-      this.applyViscousJointDamping(SEG.CHEST, SEG.R_UPPER_ARM, stunned ? 2.2 : 3.4, dt);
-      this.applyViscousJointDamping(SEG.R_UPPER_ARM, SEG.R_FORE_ARM, stunned ? 2.0 : 3.0, dt);
-      this.applyViscousJointDamping(SEG.PELVIS, SEG.L_THIGH, stunned ? 3.8 : 5.0, dt);
-      this.applyViscousJointDamping(SEG.L_THIGH, SEG.L_SHIN, stunned ? 2.4 : 3.4, dt);
-      this.applyViscousJointDamping(SEG.PELVIS, SEG.R_THIGH, stunned ? 3.8 : 5.0, dt);
-      this.applyViscousJointDamping(SEG.R_THIGH, SEG.R_SHIN, stunned ? 2.4 : 3.4, dt);
+      this.applyViscousJointDamping(SEG.PELVIS, SEG.CHEST, stunned ? 3.4 : 5.6, dt);
+      this.applyViscousJointDamping(SEG.CHEST, SEG.HEAD, stunned ? 2.0 : 3.4, dt);
+      this.applyViscousJointDamping(SEG.CHEST, SEG.L_UPPER_ARM, stunned ? 1.8 : 3.0, dt);
+      this.applyViscousJointDamping(SEG.L_UPPER_ARM, SEG.L_FORE_ARM, stunned ? 1.6 : 2.8, dt);
+      this.applyViscousJointDamping(SEG.CHEST, SEG.R_UPPER_ARM, stunned ? 1.8 : 3.0, dt);
+      this.applyViscousJointDamping(SEG.R_UPPER_ARM, SEG.R_FORE_ARM, stunned ? 1.6 : 2.8, dt);
+      this.applyViscousJointDamping(SEG.PELVIS, SEG.L_THIGH, stunned ? 3.0 : 4.4, dt);
+      this.applyViscousJointDamping(SEG.L_THIGH, SEG.L_SHIN, stunned ? 1.9 : 3.0, dt);
+      this.applyViscousJointDamping(SEG.PELVIS, SEG.R_THIGH, stunned ? 3.0 : 4.4, dt);
+      this.applyViscousJointDamping(SEG.R_THIGH, SEG.R_SHIN, stunned ? 1.9 : 3.0, dt);
     }
 
     if (this.mode === 'LIMP') {
@@ -1176,23 +1615,24 @@ export class ActiveHumanoidRagdoll {
       const asym = Math.sin(this.flailSeed) >= 0 ? 1 : -1;
 
       if (this.impactStunTimer > 0) {
-        // During wall-slump / initial collapse while still above ground, subtle GTA 5 fall-break arm reach
-        if (!this.anyGroundTouched && clearance > 0.32 && clearance < 1.1 && this.limpTimer < 0.45) {
-          this.applyJointTorqueToward(SEG.CHEST, SEG.L_UPPER_ARM, -0.72, 0, 0.48, 1.8, 0.35, dt, 3.6);
-          this.applyJointTorqueToward(SEG.L_UPPER_ARM, SEG.L_FORE_ARM, -0.85, 0, 0, 1.5, 0.3, dt, 3.0);
-          this.applyJointTorqueToward(SEG.CHEST, SEG.R_UPPER_ARM, -0.64, 0, -0.42, 1.8, 0.35, dt, 3.6);
-          this.applyJointTorqueToward(SEG.R_UPPER_ARM, SEG.R_FORE_ARM, -0.78, 0, 0, 1.5, 0.3, dt, 3.0);
+        // During wall-slump / initial collapse while still above ground, subtle GTA 5 catchFall arm reach
+        if (!this.anyGroundTouched && clearance > 0.32 && clearance < 1.15 && this.limpTimer < 0.45) {
+          this.applyJointTorqueToward(SEG.CHEST, SEG.L_UPPER_ARM, -0.82, 0, 0.52, 2.0, 0.35, dt, 4.0);
+          this.applyJointTorqueToward(SEG.L_UPPER_ARM, SEG.L_FORE_ARM, -0.82, 0, 0, 1.7, 0.3, dt, 3.2);
+          this.applyJointTorqueToward(SEG.CHEST, SEG.R_UPPER_ARM, -0.72, 0, -0.46, 2.0, 0.35, dt, 4.0);
+          this.applyJointTorqueToward(SEG.R_UPPER_ARM, SEG.R_FORE_ARM, -0.74, 0, 0, 1.7, 0.3, dt, 3.2);
         }
         return;
       }
 
       if (!this.anyGroundTouched && clearance > 0.35) {
-        // GTA 5 Euphoria: mid-air flailing -> ground-proximity defensive impact brace
+        // GTA 5 Euphoria: mid-air flailing -> ground-proximity catchFall / BraceForImpact
         const isFallingDown = this._comVel.y < -2.4;
         const braceBlend = isFallingDown
-          ? THREE.MathUtils.smoothstep(clearance, 2.5, 0.75)
+          ? THREE.MathUtils.smoothstep(clearance, 2.5, 0.72)
           : 0;
         const flailBlend = 1 - braceBlend;
+        const headLow = this.bodies[SEG.HEAD].pos.y < pel.pos.y ? 1 : 0;
 
         const t = this.limpAirTime * 9.0 + this.flailSeed;
         const waveL = Math.sin(t);
@@ -1203,77 +1643,79 @@ export class ActiveHumanoidRagdoll {
         this.applyJointTorqueToward(
           SEG.PELVIS,
           SEG.CHEST,
-          0.36 * braceBlend - 0.12 * flailBlend,
+          0.38 * braceBlend - 0.14 * flailBlend,
           0.16 * waveL * flailBlend,
           0.08 * asym * flailBlend,
-          2.2 + 2.5 * braceBlend,
+          2.2 + 2.6 * braceBlend,
           0.55,
           dt,
-          6.5
+          6.8
         );
         this.applyJointTorqueToward(
           SEG.CHEST,
           SEG.HEAD,
-          0.58 * braceBlend - 0.14 * flailBlend,
+          (0.64 + headLow * 0.15) * braceBlend - 0.14 * flailBlend,
           0.26 * waveL * flailBlend,
           0,
-          2.0 + 2.6 * braceBlend,
+          2.0 + 2.8 * braceBlend,
           0.45,
           dt,
-          5.5
+          5.8
         );
 
-        // Arms: wide asymmetric windmilling -> raised protective guard over head/chest
+        // Arms: wide asymmetric windmilling -> hands-out catchFall or head-shield when inverted
+        const armBraceX = headLow ? -1.42 : -1.06;
+        const elbBraceX = headLow ? -1.72 : -0.92;
         this.applyJointTorqueToward(
           SEG.CHEST,
           SEG.L_UPPER_ARM,
-          (-0.55 + waveL * 0.82) * flailBlend + -1.28 * braceBlend,
+          (-0.55 + waveL * 0.84) * flailBlend + armBraceX * braceBlend,
           0,
-          (0.86 + waveL * 0.42) * flailBlend + 0.38 * braceBlend,
-          2.4 + 2.3 * braceBlend,
+          (0.88 + waveL * 0.42) * flailBlend + 0.44 * braceBlend,
+          2.4 + 2.5 * braceBlend,
           0.45,
           dt,
-          6.5
+          6.8
         );
         this.applyJointTorqueToward(
           SEG.L_UPPER_ARM,
           SEG.L_FORE_ARM,
-          (-0.65 - Math.max(0, waveL) * 0.58) * flailBlend + -1.58 * braceBlend,
+          (-0.65 - Math.max(0, waveL) * 0.58) * flailBlend + elbBraceX * braceBlend,
           0,
           0,
-          2.1 + 2.2 * braceBlend,
+          2.1 + 2.4 * braceBlend,
           0.4,
           dt,
-          5.5
+          5.8
         );
         this.applyJointTorqueToward(
           SEG.CHEST,
           SEG.R_UPPER_ARM,
-          (-0.55 + waveR * 0.82) * flailBlend + -1.2 * braceBlend,
+          (-0.55 + waveR * 0.84) * flailBlend + (armBraceX + 0.08) * braceBlend,
           0,
-          (-0.86 - waveR * 0.42) * flailBlend - 0.38 * braceBlend,
-          2.4 + 2.3 * braceBlend,
+          (-0.88 - waveR * 0.42) * flailBlend - 0.44 * braceBlend,
+          2.4 + 2.5 * braceBlend,
           0.45,
           dt,
-          6.5
+          6.8
         );
         this.applyJointTorqueToward(
           SEG.R_UPPER_ARM,
           SEG.R_FORE_ARM,
-          (-0.65 - Math.max(0, waveR) * 0.58) * flailBlend + -1.5 * braceBlend,
+          (-0.65 - Math.max(0, waveR) * 0.58) * flailBlend + (elbBraceX + 0.1) * braceBlend,
           0,
           0,
-          2.1 + 2.2 * braceBlend,
+          2.1 + 2.4 * braceBlend,
           0.4,
           dt,
-          5.5
+          5.8
         );
 
         // Legs: bicycling air-kick -> bent knees ready to absorb landing
         this.applyJointTorqueToward(
           SEG.PELVIS,
           SEG.L_THIGH,
-          (-0.44 + legWave * 0.58) * flailBlend + -0.72 * braceBlend,
+          (-0.44 + legWave * 0.58) * flailBlend + -0.74 * braceBlend,
           0,
           0.18,
           2.6 + 2.1 * braceBlend,
@@ -1284,7 +1726,7 @@ export class ActiveHumanoidRagdoll {
         this.applyJointTorqueToward(
           SEG.L_THIGH,
           SEG.L_SHIN,
-          (0.64 - legWave * 0.5) * flailBlend + 0.96 * braceBlend,
+          (0.64 - legWave * 0.5) * flailBlend + 0.98 * braceBlend,
           0,
           0,
           2.4 + 2.1 * braceBlend,
@@ -1295,7 +1737,7 @@ export class ActiveHumanoidRagdoll {
         this.applyJointTorqueToward(
           SEG.PELVIS,
           SEG.R_THIGH,
-          (-0.44 - legWave * 0.58) * flailBlend + -0.66 * braceBlend,
+          (-0.44 - legWave * 0.58) * flailBlend + -0.68 * braceBlend,
           0,
           -0.18,
           2.6 + 2.1 * braceBlend,
@@ -1306,7 +1748,7 @@ export class ActiveHumanoidRagdoll {
         this.applyJointTorqueToward(
           SEG.R_THIGH,
           SEG.R_SHIN,
-          (0.64 + legWave * 0.5) * flailBlend + 0.88 * braceBlend,
+          (0.64 + legWave * 0.5) * flailBlend + 0.90 * braceBlend,
           0,
           0,
           2.4 + 2.1 * braceBlend,
@@ -1314,18 +1756,39 @@ export class ActiveHumanoidRagdoll {
           dt,
           6.8
         );
-      } else if (this.anyGroundTouched && this.postStunTimer > 0 && this.postStunTimer < 0.95) {
-        // Post-impact Euphoria live recovery curl & squirm before push-up
-        const fade = 1 - this.postStunTimer / 0.95;
-        this.applyJointTorqueToward(SEG.PELVIS, SEG.CHEST, 0.26, 0.14 * asym, 0, 2.3 * fade, 0.5, dt, 4.6);
-        this.applyJointTorqueToward(SEG.CHEST, SEG.HEAD, 0.34, -0.22 * asym, 0, 1.9 * fade, 0.4, dt, 3.8);
-        this.applyJointTorqueToward(SEG.CHEST, SEG.L_UPPER_ARM, -0.58, 0, 0.32, 1.7 * fade, 0.4, dt, 3.8);
-        this.applyJointTorqueToward(SEG.L_UPPER_ARM, SEG.L_FORE_ARM, -1.08, 0, 0, 1.7 * fade, 0.4, dt, 3.5);
-        this.applyJointTorqueToward(SEG.CHEST, SEG.R_UPPER_ARM, -0.46, 0, -0.34, 1.7 * fade, 0.4, dt, 3.8);
-        this.applyJointTorqueToward(SEG.R_UPPER_ARM, SEG.R_FORE_ARM, -0.92, 0, 0, 1.7 * fade, 0.4, dt, 3.5);
-        this.applyJointTorqueToward(SEG.PELVIS, SEG.L_THIGH, -0.48, 0, 0.08, 2.0 * fade, 0.5, dt, 4.5);
-        this.applyJointTorqueToward(SEG.L_THIGH, SEG.L_SHIN, 0.78, 0, 0, 2.0 * fade, 0.5, dt, 4.5);
-        this.applyJointTorqueToward(SEG.PELVIS, SEG.R_THIGH, -0.28, 0, -0.08, 1.6 * fade, 0.5, dt, 4.0);
+      } else if (this.anyGroundTouched && this.postStunTimer > 0 && this.postStunTimer < 1.05) {
+        // Post-impact GTA 5 Euphoria Writhe: subtle hurt curl & rib/head guard before rolling to stand
+        const fade = 1 - this.postStunTimer / 1.05;
+        const writheOsc = Math.sin(this.postStunTimer * 4.2);
+        this.applyJointTorqueToward(
+          SEG.PELVIS,
+          SEG.CHEST,
+          0.30 + writheOsc * 0.08,
+          0.16 * asym,
+          -0.06 * asym,
+          2.5 * fade,
+          0.5,
+          dt,
+          5.0
+        );
+        this.applyJointTorqueToward(
+          SEG.CHEST,
+          SEG.HEAD,
+          0.36,
+          -0.24 * asym + writheOsc * 0.1,
+          0,
+          2.1 * fade,
+          0.4,
+          dt,
+          4.2
+        );
+        this.applyJointTorqueToward(SEG.CHEST, SEG.L_UPPER_ARM, -0.74, 0, 0.24, 1.9 * fade, 0.4, dt, 4.2);
+        this.applyJointTorqueToward(SEG.L_UPPER_ARM, SEG.L_FORE_ARM, -1.28, 0, 0, 1.9 * fade, 0.4, dt, 3.8);
+        this.applyJointTorqueToward(SEG.CHEST, SEG.R_UPPER_ARM, -0.48, 0, -0.38, 1.7 * fade, 0.4, dt, 3.8);
+        this.applyJointTorqueToward(SEG.R_UPPER_ARM, SEG.R_FORE_ARM, -0.94, 0, 0, 1.7 * fade, 0.4, dt, 3.5);
+        this.applyJointTorqueToward(SEG.PELVIS, SEG.L_THIGH, -0.54, 0, 0.10, 2.1 * fade, 0.5, dt, 4.8);
+        this.applyJointTorqueToward(SEG.L_THIGH, SEG.L_SHIN, 0.86, 0, 0, 2.1 * fade, 0.5, dt, 4.8);
+        this.applyJointTorqueToward(SEG.PELVIS, SEG.R_THIGH, -0.30, 0, -0.10, 1.7 * fade, 0.5, dt, 4.2);
       }
       return;
     }
@@ -1337,97 +1800,127 @@ export class ActiveHumanoidRagdoll {
       const breathe = Math.sin(this.activeStandClock * 2.3) * 0.014;
       const targetPelY = floorY + 0.94 + breathe * 0.4;
 
-      // Active Euphoria vertical support + soft horizontal stance spring
-      const vyErr = 122 * (targetPelY - pel.pos.y) - 16.5 * pel.vel.y;
+      // Active Euphoria bodyBalance: soft anchor spring + dynamic stumbling recovery steps & arm windmilling
+      const vyErr = 118 * (targetPelY - pel.pos.y) - 16.0 * pel.vel.y;
       pel.vel.y += THREE.MathUtils.clamp(vyErr, -34, 42) * dt;
-      const vxErr = 20 * (this.standAnchorX - pel.pos.x) - 6.2 * pel.vel.x;
-      const vzErr = 20 * (this.standAnchorZ - pel.pos.z) - 6.2 * pel.vel.z;
-      pel.vel.x += THREE.MathUtils.clamp(vxErr, -26, 26) * dt;
-      pel.vel.z += THREE.MathUtils.clamp(vzErr, -26, 26) * dt;
+      const vxErr = 10.5 * (this.standAnchorX - pel.pos.x) - 3.6 * pel.vel.x;
+      const vzErr = 10.5 * (this.standAnchorZ - pel.pos.z) - 3.6 * pel.vel.z;
+      pel.vel.x += THREE.MathUtils.clamp(vxErr, -22, 22) * dt;
+      pel.vel.z += THREE.MathUtils.clamp(vzErr, -22, 22) * dt;
 
-      this._q1.setFromAxisAngle(this._axisUp, this.currentYaw);
-      this.orientBodyToQuat(pel, this._q1, 60, 10.5, dt);
-      this.orientBodyToQuat(chest, this._q1, 74, 11.5, dt);
+      // Project COM velocity onto facing frame for directional lean & recovery stepping
+      const sinY = Math.sin(this.currentYaw);
+      const cosY = Math.cos(this.currentYaw);
+      const fwdDot = this._comVel.x * sinY + this._comVel.z * cosY;
+      const leftDot = this._comVel.x * cosY - this._comVel.z * sinY;
+      const stepIntensity = THREE.MathUtils.clamp(Math.hypot(fwdDot, leftDot) / 2.2, 0, 1);
 
       this._v2.set(0, 1, 0).applyQuaternion(chest.quat);
       const tiltAmt = THREE.MathUtils.clamp((0.97 - this._v2.y) * 3.2, 0, 1);
+      const balanceEffort = Math.max(tiltAmt, stepIntensity);
 
-      this.applyJointTorqueToward(SEG.CHEST, SEG.HEAD, 0.05 + breathe, 0, 0, 22, 3.8, dt, 10);
-      this.applyJointTorqueToward(SEG.PELVIS, SEG.L_THIGH, -0.08 - tiltAmt * 0.25, 0, 0.06, 30, 4.8, dt, 15);
-      this.applyJointTorqueToward(SEG.L_THIGH, SEG.L_SHIN, 0.16 + tiltAmt * 0.45, 0, 0, 30, 4.8, dt, 15);
-      this.applyJointTorqueToward(SEG.PELVIS, SEG.R_THIGH, -0.06 - tiltAmt * 0.2, 0, -0.06, 30, 4.8, dt, 15);
-      this.applyJointTorqueToward(SEG.R_THIGH, SEG.R_SHIN, 0.14 + tiltAmt * 0.4, 0, 0, 30, 4.8, dt, 15);
+      this._q1.setFromAxisAngle(this._axisUp, this.currentYaw);
+      // Lean chest slightly opposite velocity vector to counter fall
+      const counterPitch = THREE.MathUtils.clamp(-fwdDot * 0.12, -0.28, 0.28);
+      const counterRoll = THREE.MathUtils.clamp(leftDot * 0.12, -0.24, 0.24);
+      this._euler.set(counterPitch, 0, counterRoll, 'XYZ');
+      this._q2.setFromEuler(this._euler).premultiply(this._q1);
 
-      // Arms relax at sides normally and automatically flare out to catch balance when shoved
+      this.orientBodyToQuat(pel, this._q1, 56, 9.5, dt);
+      this.orientBodyToQuat(chest, this._q2, 68, 10.5, dt);
+
+      const stepSin = Math.sin(this.balanceStepPhase) * balanceEffort;
+      const stepDir = fwdDot >= -0.05 ? -1 : 1; // forward stumble reaches legs fwd (-X); back stumble steps back (+X)
+      const latWidening = Math.abs(leftDot) * 0.14;
+
+      this.applyJointTorqueToward(SEG.CHEST, SEG.HEAD, 0.05 + breathe - counterPitch * 0.6, 0, 0, 22, 3.8, dt, 10);
+      this.applyJointTorqueToward(
+        SEG.PELVIS,
+        SEG.L_THIGH,
+        -0.08 - tiltAmt * 0.22 + stepSin * 0.62 * stepDir,
+        0,
+        0.07 + latWidening,
+        30,
+        4.6,
+        dt,
+        16
+      );
+      this.applyJointTorqueToward(
+        SEG.L_THIGH,
+        SEG.L_SHIN,
+        0.16 + tiltAmt * 0.42 + Math.max(0, stepSin) * 0.65,
+        0,
+        0,
+        30,
+        4.6,
+        dt,
+        16
+      );
+      this.applyJointTorqueToward(
+        SEG.PELVIS,
+        SEG.R_THIGH,
+        -0.06 - tiltAmt * 0.18 - stepSin * 0.62 * stepDir,
+        0,
+        -0.07 - latWidening,
+        30,
+        4.6,
+        dt,
+        16
+      );
+      this.applyJointTorqueToward(
+        SEG.R_THIGH,
+        SEG.R_SHIN,
+        0.14 + tiltAmt * 0.38 + Math.max(0, -stepSin) * 0.65,
+        0,
+        0,
+        30,
+        4.6,
+        dt,
+        16
+      );
+
+      // Arms relax at sides normally and windmill/flare out organically while catching balance
       this.applyJointTorqueToward(
         SEG.CHEST,
         SEG.L_UPPER_ARM,
-        0.06 - tiltAmt * 0.72,
+        0.06 - balanceEffort * 0.85 - stepSin * 0.45,
         0,
-        0.16 + tiltAmt * 0.62,
-        15 + tiltAmt * 12,
-        3.0,
+        0.16 + balanceEffort * 0.82,
+        15 + balanceEffort * 14,
+        2.8,
         dt,
-        10
+        11
       );
-      this.applyJointTorqueToward(SEG.L_UPPER_ARM, SEG.L_FORE_ARM, -0.34 - tiltAmt * 0.48, 0, 0, 14, 2.8, dt, 9);
+      this.applyJointTorqueToward(SEG.L_UPPER_ARM, SEG.L_FORE_ARM, -0.34 - balanceEffort * 0.56, 0, 0, 14, 2.8, dt, 9);
       this.applyJointTorqueToward(
         SEG.CHEST,
         SEG.R_UPPER_ARM,
-        0.06 - tiltAmt * 0.68,
+        0.06 - balanceEffort * 0.8 + stepSin * 0.45,
         0,
-        -0.16 - tiltAmt * 0.62,
-        15 + tiltAmt * 12,
-        3.0,
+        -0.16 - balanceEffort * 0.82,
+        15 + balanceEffort * 14,
+        2.8,
         dt,
-        10
+        11
       );
-      this.applyJointTorqueToward(SEG.R_UPPER_ARM, SEG.R_FORE_ARM, -0.34 - tiltAmt * 0.44, 0, 0, 14, 2.8, dt, 9);
+      this.applyJointTorqueToward(SEG.R_UPPER_ARM, SEG.R_FORE_ARM, -0.34 - balanceEffort * 0.52, 0, 0, 14, 2.8, dt, 9);
       return;
     }
 
-    // === GET_UP MODE (GTA 5 staged roll/tuck -> hands push-up -> stand) ===
+    // === GET_UP MODE (early physics muscle drive toward evaluated prone/supine target pose) ===
     const p = THREE.MathUtils.clamp(this.getUpTimer / this.getUpDuration, 0, 1);
-    const muscleRamp = THREE.MathUtils.smoothstep(p, 0.04, 0.85);
-    const pushPhase = THREE.MathUtils.smoothstep(p, 0.16, 0.62);
-    const standPhase = THREE.MathUtils.smoothstep(p, 0.5, 0.96);
-
-    const pel = this.bodies[SEG.PELVIS];
-    const chest = this.bodies[SEG.CHEST];
-    const floorY = this.sampleLocalGround(pel.pos.x, pel.pos.z, pel.pos.y + 0.45, 0.35);
-    const targetPelY =
-      floorY +
-      THREE.MathUtils.lerp(
-        THREE.MathUtils.lerp(0.24, 0.56, pushPhase),
-        0.94,
-        standPhase
-      );
-
-    // Lift pelvis & chest smoothly upright
-    const vyErr = 148 * (targetPelY - pel.pos.y) - 21 * pel.vel.y;
-    pel.vel.y += THREE.MathUtils.clamp(vyErr * muscleRamp, -42, 58) * dt;
-    pel.vel.x *= Math.exp(-8.5 * muscleRamp * dt);
-    pel.vel.z *= Math.exp(-8.5 * muscleRamp * dt);
-
-    // Orient pelvis & chest upright toward currentYaw
-    this._q1.setFromAxisAngle(this._axisUp, this.currentYaw);
-    const leanPitch = (1 - standPhase) * THREE.MathUtils.lerp(0.55, 0.36, pushPhase);
-    this._q2.setFromAxisAngle(this._axisX, leanPitch);
-    this._q2.premultiply(this._q1);
-    this.orientBodyToQuat(pel, this._q2, 95 * muscleRamp, 14 * muscleRamp, dt);
-    this.orientBodyToQuat(chest, this._q2, 115 * muscleRamp, 15 * muscleRamp, dt);
-
-    const crouchLeg = (1 - standPhase) * THREE.MathUtils.lerp(1.05, 0.72, pushPhase);
-    const armPush = pushPhase * (1 - standPhase);
-    this.applyJointTorqueToward(SEG.CHEST, SEG.HEAD, -leanPitch * 0.65, 0, 0, 26 * muscleRamp, 4.5, dt, 12);
-    this.applyJointTorqueToward(SEG.PELVIS, SEG.L_THIGH, -crouchLeg * 0.65, 0, 0.06, 36 * muscleRamp, 5.5, dt, 18);
-    this.applyJointTorqueToward(SEG.L_THIGH, SEG.L_SHIN, crouchLeg * 1.2, 0, 0, 36 * muscleRamp, 5.5, dt, 18);
-    this.applyJointTorqueToward(SEG.PELVIS, SEG.R_THIGH, -crouchLeg * 0.52, 0, -0.06, 36 * muscleRamp, 5.5, dt, 18);
-    this.applyJointTorqueToward(SEG.R_THIGH, SEG.R_SHIN, crouchLeg * 1.08, 0, 0, 36 * muscleRamp, 5.5, dt, 18);
-    this.applyJointTorqueToward(SEG.CHEST, SEG.L_UPPER_ARM, -0.85 * armPush - 0.12 * (1 - standPhase), 0, 0.22 * armPush + 0.06, 24 * muscleRamp, 4.0, dt, 11);
-    this.applyJointTorqueToward(SEG.L_UPPER_ARM, SEG.L_FORE_ARM, -0.35 * armPush - 0.15, 0, 0, 22 * muscleRamp, 4.0, dt, 10);
-    this.applyJointTorqueToward(SEG.CHEST, SEG.R_UPPER_ARM, -0.85 * armPush - 0.12 * (1 - standPhase), 0, -0.22 * armPush - 0.06, 24 * muscleRamp, 4.0, dt, 11);
-    this.applyJointTorqueToward(SEG.R_UPPER_ARM, SEG.R_FORE_ARM, -0.35 * armPush - 0.15, 0, 0, 22 * muscleRamp, 4.0, dt, 10);
+    const muscleDrive = THREE.MathUtils.smoothstep(p, 0.02, 0.55);
+    this.orientBodyToQuat(this.bodies[SEG.PELVIS], this.getUpTargetQuat[SEG.PELVIS], 85 * muscleDrive, 9.5, dt);
+    this.orientBodyToQuat(this.bodies[SEG.CHEST], this.getUpTargetQuat[SEG.CHEST], 95 * muscleDrive, 10.5, dt);
+    this.orientBodyToQuat(this.bodies[SEG.HEAD], this.getUpTargetQuat[SEG.HEAD], 48 * muscleDrive, 7.0, dt);
+    this.orientBodyToQuat(this.bodies[SEG.L_THIGH], this.getUpTargetQuat[SEG.L_THIGH], 62 * muscleDrive, 7.5, dt);
+    this.orientBodyToQuat(this.bodies[SEG.L_SHIN], this.getUpTargetQuat[SEG.L_SHIN], 55 * muscleDrive, 7.0, dt);
+    this.orientBodyToQuat(this.bodies[SEG.R_THIGH], this.getUpTargetQuat[SEG.R_THIGH], 62 * muscleDrive, 7.5, dt);
+    this.orientBodyToQuat(this.bodies[SEG.R_SHIN], this.getUpTargetQuat[SEG.R_SHIN], 55 * muscleDrive, 7.0, dt);
+    this.orientBodyToQuat(this.bodies[SEG.L_UPPER_ARM], this.getUpTargetQuat[SEG.L_UPPER_ARM], 44 * muscleDrive, 6.0, dt);
+    this.orientBodyToQuat(this.bodies[SEG.L_FORE_ARM], this.getUpTargetQuat[SEG.L_FORE_ARM], 40 * muscleDrive, 5.5, dt);
+    this.orientBodyToQuat(this.bodies[SEG.R_UPPER_ARM], this.getUpTargetQuat[SEG.R_UPPER_ARM], 44 * muscleDrive, 6.0, dt);
+    this.orientBodyToQuat(this.bodies[SEG.R_FORE_ARM], this.getUpTargetQuat[SEG.R_FORE_ARM], 40 * muscleDrive, 5.5, dt);
   }
 
   private orientBodyToQuat(
@@ -2288,7 +2781,7 @@ export class RagdollEngine {
       this.playerState.active = false;
       this.playerState.onGround = false;
       const recoveredYaw = normalizeAngleRad(playerRagdoll.getCurrentYaw());
-      playerRagdoll.restoreProceduralRigFrame();
+      playerRagdoll.restoreProceduralRigFrame(true);
       callbacks.onRecovered(this.pelvisTmp.x, ragFloor.y, this.pelvisTmp.z, recoveredYaw);
       return 'RECOVERED';
     }

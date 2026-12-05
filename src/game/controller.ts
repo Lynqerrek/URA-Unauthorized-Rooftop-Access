@@ -2435,7 +2435,6 @@ export class SanAndreasController {
           },
           onRecovered: (pelvisX, floorY, pelvisZ, recoveredYaw) => {
             this.currentRotation = recoveredYaw;
-            resetPlayerJointsToRest(this.playerRig.joints);
             this.playerRig.applyBodyStats(this.settings.muscle, this.settings.fat);
             this.pos.set(pelvisX, floorY, pelvisZ);
             this.vel.set(0, 0, 0);
@@ -2450,6 +2449,9 @@ export class SanAndreasController {
             this.playerRig.joints.root.position.copy(this.pos);
             this.playerRig.joints.root.rotation.set(0, this.currentRotation, 0);
             this.animRuntime = createAnimRuntime();
+            this.animRuntime.basePelvisY = -0.002;
+            this.animRuntime.transitionDuration = 0.28;
+            this.animRuntime.transitionTimer = 0.28;
             this.animRuntime.lastState = nextState;
           },
         }

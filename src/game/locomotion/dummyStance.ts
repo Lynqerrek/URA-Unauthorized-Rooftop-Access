@@ -63,6 +63,7 @@ export class HumanDummyBoxingStance {
   private hurtZone: 'none' | 'head' | 'liver' | 'body' = 'none';
   private liverDowned = false;
   private liverFallProgress = 0;
+  private guardBlend = 1;
 
   private readonly _tmpVec = new THREE.Vector3();
   private readonly _tmpQuat = new THREE.Quaternion();
@@ -126,12 +127,13 @@ export class HumanDummyBoxingStance {
     this.hurtZone = 'none';
     this.liverDowned = false;
     this.liverFallProgress = 0;
+    this.guardBlend = 1;
 
     this.restoreRestOffsets();
     this.applyPose();
   }
 
-  public setHomePosition(x: number, baseY: number, z: number, yaw: number): void {
+  public setHomePosition(x: number, baseY: number, z: number, yaw: number, smoothGuardRaise = false): void {
     this.homeX = x;
     this.baseY = baseY;
     this.homeZ = z;
@@ -141,6 +143,7 @@ export class HumanDummyBoxingStance {
     this.staggerVelX = 0;
     this.staggerVelZ = 0;
     this.staggerHoldTimer = 0;
+    this.guardBlend = smoothGuardRaise ? 0 : 1;
     this.restoreRestOffsets();
     this.applyPose();
   }
@@ -342,6 +345,10 @@ export class HumanDummyBoxingStance {
     if (this.liverDowned && this.liverFallProgress < 1) {
       this.liverFallProgress = Math.min(1, this.liverFallProgress + safeDt * 2.4);
     }
+    if (this.guardBlend < 1) {
+      this.guardBlend = THREE.MathUtils.damp(this.guardBlend, 1, 6.2, safeDt);
+      if (this.guardBlend > 0.996) this.guardBlend = 1;
+    }
 
     const stepSpring = (
       val: number,
@@ -447,11 +454,13 @@ export class HumanDummyBoxingStance {
 
     const liverDown = this.liverFallProgress * this.liverFallProgress;
 
+    const gb = this.guardBlend * this.guardBlend * (3 - 2 * this.guardBlend);
+
     // Shift pelvis slightly along directional tilt & lower proportionally so feet stay planted flush
     const rockShiftZ = this.tiltFwd * 0.22;
     const rockShiftX = this.tiltLeft * 0.18;
     const rockSinkY = Math.min(0.11, (this.tiltFwd * this.tiltFwd + this.tiltLeft * this.tiltLeft) * 0.46);
-    const standY = 0.91 - crouchAmt * 0.65 - rockSinkY + this.upPop + breathe * 0.25;
+    const standY = THREE.MathUtils.lerp(0.938, 0.91 - crouchAmt * 0.65 - rockSinkY + this.upPop + breathe * 0.25, gb);
     j.rollPivot.position.set(
       rockShiftX,
       THREE.MathUtils.lerp(standY, 0.26, liverDown),
@@ -462,26 +471,26 @@ export class HumanDummyBoxingStance {
     // Pelvis carries full-body directional tilt (+rx leans forward, -rz leans left) + hip counter-twist
     j.pelvis.position.set(0, 0, 0);
     j.pelvis.rotation.set(
-      0.04 + crouchAmt * 0.35 + this.tiltFwd * 0.56,
-      0.16 + this.torsoYaw * 0.26 + stanceSway,
-      -this.tiltLeft * 0.48 + this.torsoRoll * 0.2
+      (0.04 + crouchAmt * 0.35 + this.tiltFwd * 0.56) * gb,
+      THREE.MathUtils.lerp(-0.11, 0.16 + this.torsoYaw * 0.26 + stanceSway, gb),
+      (-this.tiltLeft * 0.48 + this.torsoRoll * 0.2) * gb
     );
 
     // Spine + chest combine body rock follow-through with sharp upper-body torso snap
     j.spine.rotation.set(
-      0.06 + this.tiltFwd * 0.24 + this.torsoPitch * 0.46 + liverDown * 0.55,
-      this.torsoYaw * 0.42,
-      -this.tiltLeft * 0.24 + this.torsoRoll * 0.4 - liverDown * 0.18
+      THREE.MathUtils.lerp(0.015, 0.06 + this.tiltFwd * 0.24 + this.torsoPitch * 0.46 + liverDown * 0.55, gb),
+      THREE.MathUtils.lerp(0.055, this.torsoYaw * 0.42, gb),
+      (-this.tiltLeft * 0.24 + this.torsoRoll * 0.4 - liverDown * 0.18) * gb
     );
     j.chest.rotation.set(
-      0.08 + this.tiltFwd * 0.24 + this.torsoPitch * 0.54 + breathe + liverDown * 0.45,
-      -0.08 + this.torsoYaw * 0.58,
-      -this.tiltLeft * 0.24 + this.torsoRoll * 0.44 - liverDown * 0.15
+      THREE.MathUtils.lerp(0.019, 0.08 + this.tiltFwd * 0.24 + this.torsoPitch * 0.54 + breathe + liverDown * 0.45, gb),
+      THREE.MathUtils.lerp(0.055, -0.08 + this.torsoYaw * 0.58, gb),
+      (-this.tiltLeft * 0.24 + this.torsoRoll * 0.44 - liverDown * 0.15) * gb
     );
 
     // Neck + head whip cleanly on head/jaw strikes
-    j.neck.rotation.set(0.06 + this.headPitch * 0.38, this.headYaw * 0.36, this.headRoll * 0.36);
-    j.head.rotation.set(0.05 + this.headPitch * 0.62, this.headYaw * 0.64, this.headRoll * 0.64);
+    j.neck.rotation.set((0.06 + this.headPitch * 0.38) * gb, this.headYaw * 0.36 * gb, this.headRoll * 0.36 * gb);
+    j.head.rotation.set((0.05 + this.headPitch * 0.62) * gb, THREE.MathUtils.lerp(0.03, this.headYaw * 0.64, gb), this.headRoll * 0.64 * gb);
 
     // Compact upright boxing guard that crisply shocks open/outward or clutches hurt spots
     const flinch = this.guardDrop;
@@ -493,28 +502,28 @@ export class HumanDummyBoxingStance {
     const clutchHead = this.hurtZone === 'head' ? hurtBlend : 0;
 
     j.leftShoulder.rotation.set(
-      -0.78 + guardOpen * 0.52 + bodyTuck * 0.25 + this.armShockL * 0.36 + breathe * 1.2 + clutchBody * 0.38 - clutchHead * 0.45,
-      0.28 - guardOpen * 0.22 + this.armShockL * 0.22 + clutchBody * 0.35,
-      0.24 + guardOpen * 0.42 - bodyTuck * 0.16 + this.armShockL * 0.58 - clutchBody * 0.22
+      THREE.MathUtils.lerp(0.025, -0.78 + guardOpen * 0.52 + bodyTuck * 0.25 + this.armShockL * 0.36 + breathe * 1.2 + clutchBody * 0.38 - clutchHead * 0.45, gb),
+      (0.28 - guardOpen * 0.22 + this.armShockL * 0.22 + clutchBody * 0.35) * gb,
+      THREE.MathUtils.lerp(0.08, 0.24 + guardOpen * 0.42 - bodyTuck * 0.16 + this.armShockL * 0.58 - clutchBody * 0.22, gb)
     );
     j.leftElbow.rotation.set(
-      -1.58 + guardOpen * 0.62 - bodyTuck * 0.38 + this.armShockL * 0.44 - clutchBody * 0.25 - clutchHead * 0.35,
-      0.15,
-      -0.22
+      THREE.MathUtils.lerp(-0.26, -1.58 + guardOpen * 0.62 - bodyTuck * 0.38 + this.armShockL * 0.44 - clutchBody * 0.25 - clutchHead * 0.35, gb),
+      0.15 * gb,
+      -0.22 * gb
     );
-    j.leftHand.rotation.set(0, 0, 0.18);
+    j.leftHand.rotation.set(0, 0, 0.18 * gb);
 
     j.rightShoulder.rotation.set(
-      -0.84 + guardOpen * 0.55 + bodyTuck * 0.25 + this.armShockR * 0.36 - breathe * 1.2 + (clutchLiver + clutchBody) * 0.48,
-      -0.32 + guardOpen * 0.22 - this.armShockR * 0.22 + clutchLiver * 0.62 - clutchBody * 0.35,
-      -0.22 - guardOpen * 0.42 + bodyTuck * 0.16 - this.armShockR * 0.58 + clutchLiver * 0.45 + clutchBody * 0.22
+      THREE.MathUtils.lerp(-0.035, -0.84 + guardOpen * 0.55 + bodyTuck * 0.25 + this.armShockR * 0.36 - breathe * 1.2 + (clutchLiver + clutchBody) * 0.48, gb),
+      (-0.32 + guardOpen * 0.22 - this.armShockR * 0.22 + clutchLiver * 0.62 - clutchBody * 0.35) * gb,
+      THREE.MathUtils.lerp(-0.08, -0.22 - guardOpen * 0.42 + bodyTuck * 0.16 - this.armShockR * 0.58 + clutchLiver * 0.45 + clutchBody * 0.22, gb)
     );
     j.rightElbow.rotation.set(
-      -1.68 + guardOpen * 0.64 - bodyTuck * 0.38 + this.armShockR * 0.44 - (clutchLiver + clutchBody) * 0.32,
-      -0.18,
-      0.22
+      THREE.MathUtils.lerp(-0.22, -1.68 + guardOpen * 0.64 - bodyTuck * 0.38 + this.armShockR * 0.44 - (clutchLiver + clutchBody) * 0.32, gb),
+      -0.18 * gb,
+      0.22 * gb
     );
-    j.rightHand.rotation.set(0, 0, -0.18);
+    j.rightHand.rotation.set(0, 0, -0.18 * gb);
 
     // Planted athletic boxing stance legs with dynamic brace & stagger footwork
     const stepShift = THREE.MathUtils.clamp(-stagAlongFwd * 0.72, -0.22, 0.34);
@@ -522,20 +531,20 @@ export class HumanDummyBoxingStance {
     const backTiltComp = Math.max(0, -this.tiltFwd) * 0.36;
 
     j.leftHip.rotation.set(
-      -0.26 - kneeFlex * 0.45 + stepShift * 0.55 + backTiltComp,
-      0.08,
-      0.08 - latStep * 0.45 + this.tiltLeft * 0.22
+      THREE.MathUtils.lerp(-0.055, -0.26 - kneeFlex * 0.45 + stepShift * 0.55 + backTiltComp, gb),
+      0.08 * gb,
+      THREE.MathUtils.lerp(0.024, 0.08 - latStep * 0.45 + this.tiltLeft * 0.22, gb)
     );
-    j.leftKnee.rotation.set(kneeFlex + 0.04 + stepShift * 0.32 - backTiltComp * 0.45, 0, 0);
-    j.leftFoot.rotation.set(-kneeFlex * 0.52 + 0.22 - this.upPop * 3.8, 0, -0.06);
+    j.leftKnee.rotation.set(THREE.MathUtils.lerp(0.10, kneeFlex + 0.04 + stepShift * 0.32 - backTiltComp * 0.45, gb), 0, 0);
+    j.leftFoot.rotation.set((-kneeFlex * 0.52 + 0.22 - this.upPop * 3.8) * gb, 0, -0.06 * gb);
 
     j.rightHip.rotation.set(
-      0.06 - kneeFlex * 0.42 - stepShift * 0.85 - backTiltComp * 0.3,
-      -0.14,
-      -0.08 - latStep * 0.45 + this.tiltLeft * 0.22
+      THREE.MathUtils.lerp(0.055, 0.06 - kneeFlex * 0.42 - stepShift * 0.85 - backTiltComp * 0.3, gb),
+      -0.14 * gb,
+      THREE.MathUtils.lerp(-0.024, -0.08 - latStep * 0.45 + this.tiltLeft * 0.22, gb)
     );
-    j.rightKnee.rotation.set(kneeFlex + 0.06 + Math.abs(stepShift) * 0.35 + backTiltComp * 0.45, 0, 0);
-    j.rightFoot.rotation.set(-kneeFlex * 0.55 - 0.10 - this.upPop * 4.2, 0, 0.06);
+    j.rightKnee.rotation.set(THREE.MathUtils.lerp(0.07, kneeFlex + 0.06 + Math.abs(stepShift) * 0.35 + backTiltComp * 0.45, gb), 0, 0);
+    j.rightFoot.rotation.set((-kneeFlex * 0.55 - 0.10 - this.upPop * 4.2) * gb, 0, 0.06 * gb);
 
     j.contactShadow.position.set(rockShiftX * 0.65, 0.015, rockShiftZ * 0.65);
     j.contactShadow.scale.setScalar(1);
