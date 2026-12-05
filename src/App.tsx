@@ -42,6 +42,14 @@ const INITIAL_TELEMETRY: HudTelemetry = {
   altitude: 0.02,
   facingDeg: 270,
   pointerLocked: false,
+  combatGuardActive: false,
+  combatRangeLabel: undefined,
+  lastStrikeType: null,
+  lastHitPart: null,
+  lastStrikeDamage: 0,
+  combatComboCount: 0,
+  combatComboDamage: 0,
+  combatSlipDir: 0,
 };
 
 export default function App() {

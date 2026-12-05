@@ -157,6 +157,7 @@ export interface AnimRuntimeState {
   rStandFootOffZ: number;
   lastCombatStrikeId: number;
   lastCombatImpactSeq: number;
+  combatSlipBlend: number;
 }
 
 export interface AnimPoseInput {
@@ -198,6 +199,7 @@ export interface AnimPoseInput {
   combatImpactDirWorld?: THREE.Vector3 | null;
   combatImpactStrength?: number;
   combatTargetLower?: boolean;
+  combatSlip?: -1 | 0 | 1;
   forceMoveFwd?: number;
   forceMoveLeft?: number;
   forceSpeed?: number;
@@ -784,6 +786,7 @@ export function createAnimRuntime(): AnimRuntimeState {
     rStandFootOffZ: 0,
     lastCombatStrikeId: 0,
     lastCombatImpactSeq: 0,
+    combatSlipBlend: 0,
   };
 }
 
@@ -829,6 +832,7 @@ export function updatePlayerAnimation(
     combatImpactDirWorld = null,
     combatImpactStrength = 0,
     combatTargetLower = false,
+    combatSlip = 0,
     sampleSurfaceHeight,
     updateDuffelPhysics,
   } = input;
@@ -2548,6 +2552,15 @@ export function updatePlayerAnimation(
     const weaveWave = Math.sin(anim.idleTime * 2.8);
     const bounceWave = Math.abs(Math.sin(anim.idleTime * 2.8));
 
+    anim.combatSlipBlend = THREE.MathUtils.damp(
+      anim.combatSlipBlend,
+      hasActiveStrike ? 0 : combatSlip,
+      18.0,
+      dt
+    );
+    const slipVal = anim.combatSlipBlend;
+    const slipMag = Math.abs(slipVal);
+
     // Upright, relaxed athletic orthodox boxing stance: bladed shoulders, chin tucked, NO squat & NO leg split
     let guardPelvisYaw = isMovingCombat ? -0.16 : -0.28 + weaveWave * 0.025;
     let guardChestYaw = isMovingCombat ? -0.10 : -0.20 + weaveWave * 0.032;
@@ -2557,10 +2570,25 @@ export function updatePlayerAnimation(
     let guardHeadPitch = isCrouchCombat ? -0.28 : 0.095;
     let guardHeadYaw = isMovingCombat ? 0.24 : 0.44 - weaveWave * 0.045;
 
+    if (slipMag > 0.005) {
+      // Boxing head movement: slipVal = -1 (Slip Left: lean +X, chestRoll < 0), +1 (Slip Right: lean -X, chestRoll > 0)
+      guardChestRoll += slipVal * 0.25;
+      guardChestYaw += slipVal * 0.24;
+      guardPelvisYaw += slipVal * 0.12;
+      guardSpinePitch += slipMag * 0.13;
+      guardChestPitch += slipMag * 0.05;
+      guardHeadYaw -= slipVal * 0.26;
+      guardHeadPitch -= slipMag * 0.06;
+      if (!isCrouchCombat) {
+        TARGET.pelvisY -= 0.034 * slipMag * guardW;
+      }
+      blendLambda = Math.max(blendLambda, 34);
+    }
+
     if (!isCrouchCombat) {
       // Natural upright boxer poise (~1.1cm unlocked knees, zero crouch)
       TARGET.pelvisY -= (isMovingCombat ? 0.006 : 0.011 + bounceWave * 0.005) * guardW;
-      TARGET.pelvisRoll += (0.012 + weaveWave * 0.008) * guardW;
+      TARGET.pelvisRoll += (0.012 + weaveWave * 0.008 + slipVal * 0.05) * guardW;
     }
 
     if (footIkMode === 'STAND' && !isCrouchCombat) {
@@ -2818,6 +2846,56 @@ export function updatePlayerAnimation(
           standLFootYaw = THREE.MathUtils.lerp(standLFootYaw, -0.26, drive);
         }
         blendLambda = Math.max(blendLambda, 38);
+      } else if (punchType === 'RIGHT_BODY_CROSS') {
+        // Level-change rear straight spear to solar plexus while slipping head left off centerline
+        const { load, drive } = strikeCurve(activeStrikeP, 0.08, 0.28, 0.38, 0.90);
+        const dropW = Math.max(load * 0.55, drive);
+        guardPelvisYaw = THREE.MathUtils.lerp(guardPelvisYaw, -0.42, load);
+        guardPelvisYaw = THREE.MathUtils.lerp(guardPelvisYaw, 0.48, drive);
+        guardChestYaw = THREE.MathUtils.lerp(guardChestYaw, -0.24, load);
+        guardChestYaw = THREE.MathUtils.lerp(guardChestYaw, 0.62, drive);
+        guardChestRoll = THREE.MathUtils.lerp(guardChestRoll, -0.16, dropW);
+        guardSpinePitch += (0.14 + targetReachLean * 0.6) * drive + 0.055 * load;
+        guardChestPitch += 0.05 * drive;
+        guardHeadYaw = THREE.MathUtils.lerp(guardHeadYaw, 0.52, load);
+        guardHeadYaw = THREE.MathUtils.lerp(guardHeadYaw, -0.78, drive);
+        guardHeadPitch -= 0.05 * dropW;
+        if (!isCrouchCombat) TARGET.pelvisY -= 0.048 * dropW;
+
+        if (footIkMode === 'STAND' && !isCrouchCombat) {
+          lStepZ += 0.065 * drive;
+          rStepZ += 0.03 * drive;
+          TARGET.rHipY -= 0.24 * drive;
+          standRFootPitch = THREE.MathUtils.lerp(standRFootPitch, 0.28, drive);
+          standRFootYaw = THREE.MathUtils.lerp(standRFootYaw, 0.36, drive);
+          standLFootYaw = THREE.MathUtils.lerp(standLFootYaw, 0.06, drive);
+        }
+        blendLambda = Math.max(blendLambda, 42);
+      } else if (punchType === 'LEFT_SHOVEL_HOOK') {
+        // 45-degree diagonal upward-inward liver/chin shovel hook
+        const { load, drive } = strikeCurve(activeStrikeP, 0.11, 0.30, 0.40, 0.91);
+        guardPelvisYaw = THREE.MathUtils.lerp(guardPelvisYaw, -0.48, load);
+        guardPelvisYaw = THREE.MathUtils.lerp(guardPelvisYaw, 0.34, drive);
+        guardChestYaw = THREE.MathUtils.lerp(guardChestYaw, -0.32, load);
+        guardChestYaw = THREE.MathUtils.lerp(guardChestYaw, 0.50, drive);
+        guardChestRoll = THREE.MathUtils.lerp(guardChestRoll, -0.15, load);
+        guardChestRoll = THREE.MathUtils.lerp(guardChestRoll, 0.16, drive);
+        guardSpinePitch += (0.045 + targetReachLean * 0.35) * drive + 0.03 * load;
+        guardChestPitch += 0.025 * load - 0.035 * drive;
+        guardHeadYaw = THREE.MathUtils.lerp(guardHeadYaw, 0.60, load);
+        guardHeadYaw = THREE.MathUtils.lerp(guardHeadYaw, -0.62, drive);
+        if (!isCrouchCombat) {
+          TARGET.pelvisY += -0.022 * load + 0.010 * drive;
+        }
+
+        if (footIkMode === 'STAND' && !isCrouchCombat) {
+          lStepX += 0.028 * (load * 0.4 + drive);
+          lStepZ += 0.042 * drive;
+          TARGET.lHipY -= 0.24 * drive;
+          standLFootPitch = THREE.MathUtils.lerp(standLFootPitch, 0.18, drive);
+          standLFootYaw = THREE.MathUtils.lerp(standLFootYaw, -0.28, drive);
+        }
+        blendLambda = Math.max(blendLambda, 40);
       } else if (punchType === 'RIGHT_ELBOW') {
         const { load, drive } = strikeCurve(activeStrikeP, 0.10, 0.29, 0.39, 0.91);
         guardPelvisYaw = THREE.MathUtils.lerp(guardPelvisYaw, -0.38, load);
@@ -4375,10 +4453,13 @@ export function updatePlayerAnimation(
     const weaveX = Math.sin(anim.idleTime * 2.8) * (isMovingCombat ? 0.008 : 0.014);
     const weaveY = Math.abs(Math.sin(anim.idleTime * 2.8)) * (isMovingCombat ? 0.005 : 0.010);
 
+    const slipValIk = anim.combatSlipBlend;
+    const slipMagIk = Math.abs(slipValIk);
+
     // True Tight Protective High Boxing Guard (fists up at jaw/cheek height, elbows tucked protecting ribs)
-    let lx = 0.092 + weaveX;
-    let ly = 0.184 + weaveY;
-    let lz = 0.252;
+    let lx = 0.092 + weaveX - slipValIk * 0.048;
+    let ly = 0.184 + weaveY - slipMagIk * 0.042;
+    let lz = 0.252 + slipMagIk * 0.015;
     let lHandPitch = 0.02;
     let lHandYaw = -0.45;
     let lHandRoll = 0.08;
@@ -4386,9 +4467,9 @@ export function updatePlayerAnimation(
     let lPoleY = -0.88;
     let lPoleZ = 0.26;
 
-    let rx = -0.094 + weaveX * 0.65;
-    let ry = 0.172 - weaveY * 0.45;
-    let rz = 0.192;
+    let rx = -0.094 + weaveX * 0.65 - slipValIk * 0.048;
+    let ry = 0.172 - weaveY * 0.45 - slipMagIk * 0.042;
+    let rz = 0.192 + slipMagIk * 0.015;
     let rHandPitch = 0.02;
     let rHandYaw = 0.45;
     let rHandRoll = -0.08;
@@ -4707,6 +4788,70 @@ export function updatePlayerAnimation(
         rx = THREE.MathUtils.lerp(rx, -0.095, swingW);
         ry = THREE.MathUtils.lerp(ry, 0.178, swingW);
         rz = THREE.MathUtils.lerp(rz, 0.185, swingW);
+      } else if (punchType === 'RIGHT_BODY_CROSS') {
+        rightStriking = true;
+        isStraightStrike = true;
+        const { load, drive } = strikeCurve(activeStrikeP, 0.08, 0.28, 0.38, 0.90);
+        activeLoad = load;
+        activeDrive = drive;
+        const dropW = Math.max(load * 0.5, drive);
+        const bodyU = hasLockCoords ? THREE.MathUtils.clamp(tgtU, -0.34, -0.06) : -0.18;
+        const bodyL = hasLockCoords ? THREE.MathUtils.clamp(tgtL, -0.18, 0.16) : 0.0;
+        const bodyF = hasLockCoords ? THREE.MathUtils.clamp(tgtF, 0.36, rShF + 0.52) : rShF + 0.50;
+        const dx = bodyL - rShL;
+        const dy = bodyU - rShU;
+        const dz = bodyF - rShF;
+        const rawDist = Math.hypot(dx, dy, dz) || 1;
+        const useDist = THREE.MathUtils.clamp(rawDist, 0.42, 0.528);
+        const sc = useDist / rawDist;
+        const hitL = rShL + dx * sc;
+        const hitU = rShU + dy * sc;
+        const hitF = rShF + dz * sc;
+
+        rx = THREE.MathUtils.lerp(rx, -0.11, load);
+        rx = THREE.MathUtils.lerp(rx, hitL, drive);
+        ry = THREE.MathUtils.lerp(ry, -0.02, load);
+        ry = THREE.MathUtils.lerp(ry, hitU, drive);
+        rz = THREE.MathUtils.lerp(rz, 0.14, load);
+        rz = THREE.MathUtils.lerp(rz, hitF, drive);
+        rHandPitch = THREE.MathUtils.lerp(rHandPitch, -0.08, dropW);
+        rHandYaw = THREE.MathUtils.lerp(rHandYaw, 1.32, drive);
+        rHandRoll = THREE.MathUtils.lerp(rHandRoll, 0.0, drive);
+        rPoleX = THREE.MathUtils.lerp(rPoleX, -0.18, drive);
+        rPoleY = THREE.MathUtils.lerp(rPoleY, -0.38, drive);
+        rPoleZ = THREE.MathUtils.lerp(rPoleZ, -0.90, drive);
+
+        lx = THREE.MathUtils.lerp(lx, 0.098, dropW);
+        ly = THREE.MathUtils.lerp(ly, 0.204, dropW);
+        lz = THREE.MathUtils.lerp(lz, 0.205, dropW);
+      } else if (punchType === 'LEFT_SHOVEL_HOOK') {
+        leftStriking = true;
+        const { load, drive } = strikeCurve(activeStrikeP, 0.11, 0.30, 0.40, 0.91);
+        activeLoad = load;
+        activeDrive = drive;
+        const scoopArc = Math.sin(THREE.MathUtils.clamp((activeStrikeP - 0.11) / 0.19, 0, 1) * Math.PI);
+        const swingW = Math.max(load * 0.4, drive);
+        const hitL = hasLockCoords ? THREE.MathUtils.clamp(tgtL + 0.02, -0.18, 0.14) : -0.03;
+        const hitU = hasLockCoords ? THREE.MathUtils.clamp(tgtU, -0.24, 0.04) : -0.08;
+        const hitF = hasLockCoords ? THREE.MathUtils.clamp(tgtF, 0.34, lShF + 0.44) : lShF + 0.40;
+
+        lx = THREE.MathUtils.lerp(lx, 0.19, load);
+        lx = THREE.MathUtils.lerp(lx, hitL, drive) + scoopArc * 0.14;
+        ly = THREE.MathUtils.lerp(ly, -0.14, load);
+        ly = THREE.MathUtils.lerp(ly, hitU, drive) - scoopArc * 0.08;
+        lz = THREE.MathUtils.lerp(lz, 0.17, load);
+        lz = THREE.MathUtils.lerp(lz, hitF, drive);
+
+        lHandPitch = THREE.MathUtils.lerp(lHandPitch, -0.08, swingW);
+        lHandYaw = THREE.MathUtils.lerp(lHandYaw, -0.45, swingW);
+        lHandRoll = THREE.MathUtils.lerp(lHandRoll, 0.28, swingW);
+        lPoleX = THREE.MathUtils.lerp(lPoleX, 0.68, swingW);
+        lPoleY = THREE.MathUtils.lerp(lPoleY, -0.68, swingW);
+        lPoleZ = THREE.MathUtils.lerp(lPoleZ, -0.24, swingW);
+
+        rx = THREE.MathUtils.lerp(rx, -0.095, swingW);
+        ry = THREE.MathUtils.lerp(ry, 0.184, swingW);
+        rz = THREE.MathUtils.lerp(rz, 0.19, swingW);
       } else if (punchType === 'RIGHT_ELBOW') {
         rightStriking = true;
         const { load, drive } = strikeCurve(activeStrikeP, 0.10, 0.29, 0.39, 0.91);
@@ -4806,6 +4951,9 @@ export function updatePlayerAnimation(
           anim.rArmSpringVel.x -= 0.65;
           anim.rArmSpringVel.y -= 0.75;
         }
+        if (punchType === 'RIGHT_BODY_CROSS') {
+          anim.rArmSpringVel.y -= 0.85;
+        }
         if (punchType === 'RIGHT_OVERHAND') {
           anim.rArmSpringVel.x -= 0.75;
           anim.rArmSpringVel.y += 1.15;
@@ -4816,6 +4964,10 @@ export function updatePlayerAnimation(
         if (punchType === 'LEFT_BODY_HOOK') {
           anim.lArmSpringVel.x += 0.65;
           anim.lArmSpringVel.y -= 0.75;
+        }
+        if (punchType === 'LEFT_SHOVEL_HOOK') {
+          anim.lArmSpringVel.x += 0.55;
+          anim.lArmSpringVel.y -= 0.85;
         }
         if (punchType === 'LEFT_OVERHAND') {
           anim.lArmSpringVel.x += 0.75;

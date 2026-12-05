@@ -36,6 +36,8 @@ import {
   ClimbMode,
   ControllerSettings,
   FightingDummy,
+  HitBodyPart,
+  HitBodyPartPoints,
   HudTelemetry,
   LadderVolume,
   MovementState,
@@ -64,6 +66,63 @@ const {
 const MAX_STAMINA = 200.0;
 const JUMP_STAMINA_COST = 30.0;
 const LADDER_JUMP_STAMINA_COST = 36.0;
+
+const HIT_BODY_PARTS: readonly HitBodyPart[] = [
+  'HEAD',
+  'CHEST',
+  'STOMACH',
+  'L_ARM',
+  'R_ARM',
+  'L_LEG',
+  'R_LEG',
+];
+
+function createHitBodyPartPoints(): HitBodyPartPoints {
+  return {
+    HEAD: new THREE.Vector3(),
+    CHEST: new THREE.Vector3(),
+    STOMACH: new THREE.Vector3(),
+    L_ARM: new THREE.Vector3(),
+    R_ARM: new THREE.Vector3(),
+    L_LEG: new THREE.Vector3(),
+    R_LEG: new THREE.Vector3(),
+  };
+}
+
+const PUNCH_BODY_DAMAGE_TABLE: Record<PunchStrikeType, Record<HitBodyPart, number>> = {
+  JAB: { HEAD: 8, CHEST: 7, STOMACH: 6, L_ARM: 4, R_ARM: 4, L_LEG: 5, R_LEG: 5 },
+  RIGHT_CROSS: { HEAD: 15, CHEST: 16, STOMACH: 14, L_ARM: 8, R_ARM: 8, L_LEG: 9, R_LEG: 9 },
+  RIGHT_BODY_CROSS: { HEAD: 12, CHEST: 16, STOMACH: 18, L_ARM: 8, R_ARM: 8, L_LEG: 9, R_LEG: 9 },
+  LEFT_HOOK: { HEAD: 17, CHEST: 11, STOMACH: 9, L_ARM: 8, R_ARM: 9, L_LEG: 9, R_LEG: 9 },
+  RIGHT_HOOK: { HEAD: 20, CHEST: 13, STOMACH: 10, L_ARM: 9, R_ARM: 8, L_LEG: 10, R_LEG: 10 },
+  LEFT_BODY_HOOK: { HEAD: 10, CHEST: 11, STOMACH: 19, L_ARM: 7, R_ARM: 8, L_LEG: 11, R_LEG: 11 },
+  RIGHT_BODY_HOOK: { HEAD: 11, CHEST: 12, STOMACH: 20, L_ARM: 8, R_ARM: 7, L_LEG: 12, R_LEG: 12 },
+  LEFT_SHOVEL_HOOK: { HEAD: 18, CHEST: 14, STOMACH: 21, L_ARM: 8, R_ARM: 9, L_LEG: 10, R_LEG: 10 },
+  LEFT_UPPERCUT: { HEAD: 19, CHEST: 11, STOMACH: 15, L_ARM: 7, R_ARM: 7, L_LEG: 8, R_LEG: 8 },
+  RIGHT_UPPERCUT: { HEAD: 22, CHEST: 13, STOMACH: 16, L_ARM: 8, R_ARM: 8, L_LEG: 9, R_LEG: 9 },
+  LEFT_OVERHAND: { HEAD: 21, CHEST: 14, STOMACH: 10, L_ARM: 10, R_ARM: 11, L_LEG: 10, R_LEG: 10 },
+  RIGHT_OVERHAND: { HEAD: 24, CHEST: 15, STOMACH: 11, L_ARM: 12, R_ARM: 10, L_LEG: 11, R_LEG: 11 },
+  LEFT_ELBOW: { HEAD: 18, CHEST: 13, STOMACH: 12, L_ARM: 10, R_ARM: 10, L_LEG: 9, R_LEG: 9 },
+  RIGHT_ELBOW: { HEAD: 20, CHEST: 15, STOMACH: 13, L_ARM: 11, R_ARM: 11, L_LEG: 10, R_LEG: 10 },
+};
+
+// Distance gates measured on horizontal capsule-to-capsule edgeGap (m)
+const STRIKE_RANGE_GATES: Record<PunchStrikeType, { minGap: number; maxGap: number }> = {
+  LEFT_ELBOW: { minGap: 0.0, maxGap: 0.44 },
+  RIGHT_ELBOW: { minGap: 0.0, maxGap: 0.44 },
+  LEFT_UPPERCUT: { minGap: 0.0, maxGap: 0.62 },
+  RIGHT_UPPERCUT: { minGap: 0.0, maxGap: 0.62 },
+  LEFT_BODY_HOOK: { minGap: 0.0, maxGap: 0.80 },
+  RIGHT_BODY_HOOK: { minGap: 0.0, maxGap: 0.80 },
+  LEFT_SHOVEL_HOOK: { minGap: 0.0, maxGap: 0.82 },
+  LEFT_HOOK: { minGap: 0.08, maxGap: 0.98 },
+  RIGHT_HOOK: { minGap: 0.08, maxGap: 0.98 },
+  JAB: { minGap: 0.22, maxGap: 1.42 },
+  RIGHT_BODY_CROSS: { minGap: 0.26, maxGap: 1.44 },
+  RIGHT_CROSS: { minGap: 0.30, maxGap: 1.46 },
+  LEFT_OVERHAND: { minGap: 0.44, maxGap: 1.56 },
+  RIGHT_OVERHAND: { minGap: 0.44, maxGap: 1.56 },
+};
 
 const _camTarget = new THREE.Vector3();
 const _camDesired = new THREE.Vector3();
@@ -261,21 +320,33 @@ export class SanAndreasController {
   private combatImpactDirWorld = new THREE.Vector3();
   private combatImpactStrength = 0;
   private lockedTargetDummy: FightingDummy | null = null;
-  private lockedTargetPart: 'head' | 'chest' = 'head';
+  private lockedTargetPart: HitBodyPart = 'HEAD';
   private lockedTargetWorld = new THREE.Vector3();
   private lockedTargetHeadWorld = new THREE.Vector3();
   private lockedTargetChestWorld = new THREE.Vector3();
+  private lockedTargetParts: HitBodyPartPoints = createHitBodyPartPoints();
   private combatTargetLower = false;
   private punchHitStopTimer = 0;
   private punchStaminaDelay = 0;
   private camFovKick = 0;
   private camPunchRoll = 0;
   private camPunchRollVel = 0;
+  private combatPartsTmp: HitBodyPartPoints = createHitBodyPartPoints();
   private combatHeadTmp = new THREE.Vector3();
   private combatChestTmp = new THREE.Vector3();
   private combatCamFwdTmp = new THREE.Vector3();
   private combatCandDirTmp = new THREE.Vector3();
   private combatFistWorldTmp = new THREE.Vector3();
+  private combatSlipDir: -1 | 0 | 1 = 0;
+  private combatSlipTimer = 0;
+  private lastSlipCounterWindow = 0;
+  private lastSlipSide: -1 | 0 | 1 = 0;
+  private combatComboCount = 0;
+  private combatComboDamage = 0;
+  private combatComboResetTimer = 0;
+  private lastStrikeLandedType: PunchStrikeType | null = null;
+  private lastStrikeLandedPart: HitBodyPart | null = null;
+  private lastStrikeLandedDamage = 0;
 
   // Clip Preview & Engine Export state
   private previewClipSpec: AnimClipSpec | null = null;
@@ -413,6 +484,7 @@ export class SanAndreasController {
         autoGetUp: true,
         syncRootToWorldZero: false,
         baseGroundSampler: (x, z) => this.physics.getBaseFloorY(x, z),
+        doors: this.world.doors,
       }
     );
 
@@ -659,6 +731,14 @@ export class SanAndreasController {
             this.triggerManualRagdoll();
           }
         }
+
+        if ((e.code === 'KeyQ' || e.code === 'KeyE') && this.attackModeHeld && this.canEnterCombatMode()) {
+          const slipDir: -1 | 1 = e.code === 'KeyQ' ? -1 : 1;
+          this.combatSlipDir = slipDir;
+          this.combatSlipTimer = 0.34;
+          this.lastSlipSide = slipDir;
+          this.lastSlipCounterWindow = 0.55;
+        }
       }
 
       if (e.code === 'KeyV') {
@@ -791,6 +871,16 @@ export class SanAndreasController {
     this.camFovKick = 0;
     this.camPunchRoll = 0;
     this.camPunchRollVel = 0;
+    this.combatSlipDir = 0;
+    this.combatSlipTimer = 0;
+    this.lastSlipCounterWindow = 0;
+    this.lastSlipSide = 0;
+    this.combatComboCount = 0;
+    this.combatComboDamage = 0;
+    this.combatComboResetTimer = 0;
+    this.lastStrikeLandedType = null;
+    this.lastStrikeLandedPart = null;
+    this.lastStrikeLandedDamage = 0;
     this.cancelCombatState();
     if (this.world?.doors) {
       for (const door of this.world.doors) {
@@ -924,6 +1014,38 @@ export class SanAndreasController {
     this.punchHitStopTimer = 0;
     this.lockedTargetDummy = null;
     this.combatTargetLower = false;
+    this.combatSlipDir = 0;
+    this.combatSlipTimer = 0;
+    this.lastSlipCounterWindow = 0;
+    this.lastSlipSide = 0;
+  }
+
+  private sampleDummyBodyParts(dummy: FightingDummy, out: HitBodyPartPoints): void {
+    if (dummy.getCombatBodyPartPoints) {
+      dummy.getCombatBodyPartPoints(out);
+      return;
+    }
+    if (dummy.getCombatTargetPoints) {
+      dummy.getCombatTargetPoints(this.combatHeadTmp, this.combatChestTmp);
+    } else {
+      this.combatHeadTmp.set(
+        dummy.x + dummy.tiltX * 1.15,
+        dummy.baseY + 1.54,
+        dummy.z + dummy.tiltZ * 1.15
+      );
+      this.combatChestTmp.set(
+        dummy.x + dummy.tiltX * 0.85,
+        dummy.baseY + 1.16,
+        dummy.z + dummy.tiltZ * 0.85
+      );
+    }
+    out.HEAD.copy(this.combatHeadTmp);
+    out.CHEST.copy(this.combatChestTmp);
+    out.STOMACH.set(dummy.x + dummy.tiltX * 0.62, dummy.baseY + 0.90, dummy.z + dummy.tiltZ * 0.62);
+    out.L_ARM.set(dummy.x + dummy.tiltX * 0.8, dummy.baseY + 1.14, dummy.z + dummy.tiltZ * 0.8 + 0.22);
+    out.R_ARM.set(dummy.x + dummy.tiltX * 0.8, dummy.baseY + 1.14, dummy.z + dummy.tiltZ * 0.8 - 0.22);
+    out.L_LEG.set(dummy.x + dummy.tiltX * 0.3, dummy.baseY + 0.46, dummy.z + dummy.tiltZ * 0.3 + 0.12);
+    out.R_LEG.set(dummy.x + dummy.tiltX * 0.3, dummy.baseY + 0.46, dummy.z + dummy.tiltZ * 0.3 - 0.12);
   }
 
   private findCombatTarget(): void {
@@ -949,17 +1071,12 @@ export class SanAndreasController {
     const fwdZ = Math.cos(this.currentRotation);
 
     let bestDummy: FightingDummy | null = null;
-    let bestPart: 'head' | 'chest' = 'head';
+    let bestPart: HitBodyPart = 'HEAD';
     let bestScore = Infinity;
     let bestX = 0;
     let bestY = 0;
     let bestZ = 0;
-    let bestHeadX = 0;
-    let bestHeadY = 0;
-    let bestHeadZ = 0;
-    let bestChestX = 0;
-    let bestChestY = 0;
-    let bestChestZ = 0;
+    const bestParts = createHitBodyPartPoints();
 
     for (const dummy of this.world.dummies) {
       if (dummy.health <= 0) continue;
@@ -972,27 +1089,14 @@ export class SanAndreasController {
       const dist = Math.hypot(dx, dz);
       if (dist > 3.05) continue;
 
-      if (dummy.getCombatTargetPoints) {
-        dummy.getCombatTargetPoints(this.combatHeadTmp, this.combatChestTmp);
-      } else {
-        this.combatHeadTmp.set(
-          dummy.x + dummy.tiltX * 1.15,
-          dummy.baseY + 1.54,
-          dummy.z + dummy.tiltZ * 1.15
-        );
-        this.combatChestTmp.set(
-          dummy.x + dummy.tiltX * 0.85,
-          dummy.baseY + 1.16,
-          dummy.z + dummy.tiltZ * 0.85
-        );
-      }
+      this.sampleDummyBodyParts(dummy, this.combatPartsTmp);
 
       const playerDot = dist > 1e-4 ? (dx * fwdX + dz * fwdZ) / dist : 1;
-      const stickyBonus = dummy === this.lockedTargetDummy ? 0.10 : 0;
+      const stickyDummyBonus = dummy === this.lockedTargetDummy ? 0.10 : 0;
 
-      // Evaluate both head and upper chest against the camera-aligned soft-lock cone
-      for (const part of ['head', 'chest'] as const) {
-        const pt = part === 'head' ? this.combatHeadTmp : this.combatChestTmp;
+      // Evaluate all 7 body parts against the camera-aligned soft-lock cone
+      for (const part of HIT_BODY_PARTS) {
+        const pt = this.combatPartsTmp[part];
         this.combatCandDirTmp.subVectors(pt, this.camCurrentPos).normalize();
         const camDot = this.combatCandDirTmp.dot(this.combatCamFwdTmp);
 
@@ -1000,8 +1104,34 @@ export class SanAndreasController {
         const closeFallback = dist <= 1.35 && playerDot >= 0.48 && camDot >= 0.45;
         if (!inCamCone && !closeFallback) continue;
 
-        const partBias = part === 'chest' ? 0.015 : 0;
-        const score = (1 - camDot) * 2.4 + dist * 0.24 - stickyBonus + partBias;
+        let partBias = 0;
+        if (this.crouching) {
+          partBias =
+            part === 'STOMACH'
+              ? -0.04
+              : part === 'L_LEG' || part === 'R_LEG'
+              ? -0.05
+              : part === 'CHEST'
+              ? 0.02
+              : part === 'L_ARM' || part === 'R_ARM'
+              ? 0.03
+              : 0.14;
+        } else {
+          partBias =
+            part === 'HEAD'
+              ? 0
+              : part === 'CHEST'
+              ? 0.015
+              : part === 'STOMACH'
+              ? 0.03
+              : part === 'L_ARM' || part === 'R_ARM'
+              ? 0.042
+              : 0.065;
+        }
+        const stickyPartBonus =
+          dummy === this.lockedTargetDummy && part === this.lockedTargetPart ? 0.02 : 0;
+        const score =
+          (1 - camDot) * 2.4 + dist * 0.24 - stickyDummyBonus - stickyPartBonus + partBias;
         if (score < bestScore) {
           bestScore = score;
           bestDummy = dummy;
@@ -1009,12 +1139,9 @@ export class SanAndreasController {
           bestX = pt.x;
           bestY = pt.y;
           bestZ = pt.z;
-          bestHeadX = this.combatHeadTmp.x;
-          bestHeadY = this.combatHeadTmp.y;
-          bestHeadZ = this.combatHeadTmp.z;
-          bestChestX = this.combatChestTmp.x;
-          bestChestY = this.combatChestTmp.y;
-          bestChestZ = this.combatChestTmp.z;
+          for (const copyPart of HIT_BODY_PARTS) {
+            bestParts[copyPart].copy(this.combatPartsTmp[copyPart]);
+          }
         }
       }
     }
@@ -1022,52 +1149,46 @@ export class SanAndreasController {
     if (bestDummy) {
       this.lockedTargetDummy = bestDummy;
       this.lockedTargetPart = bestPart;
-      this.lockedTargetHeadWorld.set(bestHeadX, bestHeadY, bestHeadZ);
-      this.lockedTargetChestWorld.set(bestChestX, bestChestY, bestChestZ);
+      for (const part of HIT_BODY_PARTS) {
+        this.lockedTargetParts[part].copy(bestParts[part]);
+      }
+      this.lockedTargetHeadWorld.copy(bestParts.HEAD);
+      this.lockedTargetChestWorld.copy(bestParts.CHEST);
+
       if (
         this.punchTimer > 0 &&
-        (this.punchType === 'LEFT_BODY_HOOK' || this.punchType === 'RIGHT_BODY_HOOK')
+        (this.punchType === 'LEFT_BODY_HOOK' ||
+          this.punchType === 'RIGHT_BODY_HOOK' ||
+          this.punchType === 'LEFT_SHOVEL_HOOK' ||
+          this.punchType === 'RIGHT_BODY_CROSS') &&
+        (bestPart === 'HEAD' || bestPart === 'CHEST')
       ) {
-        this.lockedTargetWorld.copy(this.lockedTargetChestWorld);
+        this.lockedTargetWorld.copy(bestParts.STOMACH);
       } else if (
         this.punchTimer > 0 &&
         (this.punchType === 'LEFT_UPPERCUT' ||
           this.punchType === 'RIGHT_UPPERCUT' ||
           this.punchType === 'LEFT_OVERHAND' ||
-          this.punchType === 'RIGHT_OVERHAND')
+          this.punchType === 'RIGHT_OVERHAND') &&
+        bestPart === 'CHEST'
       ) {
-        this.lockedTargetWorld.copy(this.lockedTargetHeadWorld);
+        this.lockedTargetWorld.copy(bestParts.HEAD);
       } else {
         this.lockedTargetWorld.set(bestX, bestY, bestZ);
       }
       this.combatTargetLower =
-        bestHeadY - bestDummy.baseY < 1.44 || bestHeadY < this.pos.y + 1.34;
+        bestParts.HEAD.y - bestDummy.baseY < 1.44 || bestParts.HEAD.y < this.pos.y + 1.34;
     } else {
       this.lockedTargetDummy = null;
       this.combatTargetLower = false;
     }
   }
 
-  private isTargetInElbowRange(): boolean {
+  private isDoorInElbowRange(): boolean {
     const fwdX = Math.sin(this.currentRotation);
     const fwdZ = Math.cos(this.currentRotation);
     const heightMin = this.pos.y + 0.35;
     const heightMax = this.pos.y + (this.crouching ? 1.25 : 1.82);
-
-    for (const dummy of this.world.dummies) {
-      if (dummy.health <= 0) continue;
-      if (heightMax < dummy.baseY || heightMin > dummy.baseY + dummy.height) continue;
-      const dx = dummy.x - this.pos.x;
-      const dz = dummy.z - this.pos.z;
-      const dist = Math.hypot(dx, dz);
-      const surfaceGap = dist - dummy.radius;
-      if (surfaceGap <= 0.62) {
-        const dot = dist > 1e-4 ? (dx * fwdX + dz * fwdZ) / dist : 1;
-        if (dot >= 0.35 || dist <= PLAYER_RADIUS + dummy.radius + 0.24) {
-          return true;
-        }
-      }
-    }
 
     const probeX = this.pos.x + fwdX * 0.56;
     const probeZ = this.pos.z + fwdZ * 0.56;
@@ -1090,45 +1211,210 @@ export class SanAndreasController {
     return false;
   }
 
+  private isStrikeAllowedAtGap(strike: PunchStrikeType, edgeGap: number): boolean {
+    if (edgeGap > 1.38) {
+      // Closing from outer range only permits long-reach straight/overhand gap closers
+      return (
+        strike === 'JAB' ||
+        strike === 'RIGHT_CROSS' ||
+        strike === 'RIGHT_BODY_CROSS' ||
+        strike === 'LEFT_OVERHAND' ||
+        strike === 'RIGHT_OVERHAND'
+      );
+    }
+    const gate = STRIKE_RANGE_GATES[strike];
+    return edgeGap >= gate.minGap && edgeGap <= gate.maxGap;
+  }
+
+  private pickAllowedStrike(
+    candidates: readonly PunchStrikeType[],
+    edgeGap: number,
+    startIdx: number
+  ): PunchStrikeType | null {
+    const len = candidates.length;
+    for (let i = 0; i < len; i++) {
+      const cand = candidates[(startIdx + i) % len];
+      if (this.isStrikeAllowedAtGap(cand, edgeGap)) {
+        return cand;
+      }
+    }
+    return null;
+  }
+
+  private getActiveCombatEdgeGap(): number {
+    if (this.lockedTargetDummy) {
+      const dist = Math.hypot(
+        this.lockedTargetDummy.x - this.pos.x,
+        this.lockedTargetDummy.z - this.pos.z
+      );
+      return Math.max(0, dist - this.lockedTargetDummy.radius - PLAYER_RADIUS);
+    }
+    if (this.isDoorInElbowRange()) {
+      return 0.20;
+    }
+    // Open-air shadowboxing defaults to mid-boxing range (keeps close-only elbows out)
+    return 0.66;
+  }
+
   private selectNextStrike(isComboChain: boolean): PunchStrikeType {
     this.findCombatTarget();
-    const upClose = this.isTargetInElbowRange();
+    const edgeGap = this.getActiveCombatEdgeGap();
+    const upClose = edgeGap <= 0.44;
     if (!isComboChain || this.punchComboWindowTimer <= 0) {
       this.punchComboStep = 0;
     }
 
-    // Lowered / staggered / floored targets invite crisp rising Uppercuts & heavy Overhands
+    const fallbackOrder: PunchStrikeType[] =
+      edgeGap <= 0.44
+        ? [
+            'RIGHT_UPPERCUT',
+            'LEFT_SHOVEL_HOOK',
+            'RIGHT_ELBOW',
+            'LEFT_BODY_HOOK',
+            'LEFT_UPPERCUT',
+            'LEFT_ELBOW',
+            'RIGHT_BODY_HOOK',
+            'RIGHT_HOOK',
+            'LEFT_HOOK',
+          ]
+        : edgeGap <= 0.80
+        ? [
+            'RIGHT_HOOK',
+            'LEFT_HOOK',
+            'LEFT_SHOVEL_HOOK',
+            'RIGHT_BODY_CROSS',
+            'RIGHT_BODY_HOOK',
+            'LEFT_BODY_HOOK',
+            'RIGHT_CROSS',
+            'JAB',
+            'RIGHT_UPPERCUT',
+            'LEFT_UPPERCUT',
+            'RIGHT_OVERHAND',
+            'LEFT_OVERHAND',
+          ]
+        : [
+            'JAB',
+            'RIGHT_CROSS',
+            'RIGHT_BODY_CROSS',
+            'RIGHT_OVERHAND',
+            'LEFT_OVERHAND',
+            'RIGHT_HOOK',
+            'LEFT_HOOK',
+          ];
+
+    const resolveValid = (
+      pool: readonly PunchStrikeType[],
+      idx: number,
+      advanceCombo: boolean
+    ): PunchStrikeType => {
+      const picked =
+        this.pickAllowedStrike(pool, edgeGap, idx) ??
+        this.pickAllowedStrike(fallbackOrder, edgeGap, this.punchComboStep) ??
+        'JAB';
+      if (advanceCombo) {
+        this.punchComboStep = (this.punchComboStep + 1) % 12;
+      }
+      return picked;
+    };
+
+    // Authentic Slip-Counter priority immediately following Q / E head movement
+    if (this.lastSlipCounterWindow > 0 && this.lastSlipSide !== 0) {
+      if (this.lastSlipSide === -1) {
+        const leftSlipCounters: PunchStrikeType[] = [
+          'LEFT_SHOVEL_HOOK',
+          'LEFT_HOOK',
+          'LEFT_UPPERCUT',
+          'LEFT_BODY_HOOK',
+          'JAB',
+        ];
+        const idx = this.punchOpenerCycle;
+        this.punchOpenerCycle = (this.punchOpenerCycle + 1) % leftSlipCounters.length;
+        this.punchComboStep = 1;
+        return resolveValid(leftSlipCounters, idx, false);
+      }
+      const rightSlipCounters: PunchStrikeType[] = [
+        'RIGHT_CROSS',
+        'RIGHT_BODY_CROSS',
+        'RIGHT_UPPERCUT',
+        'RIGHT_OVERHAND',
+        'RIGHT_HOOK',
+      ];
+      const idx = this.punchOpenerCycle;
+      this.punchOpenerCycle = (this.punchOpenerCycle + 1) % rightSlipCounters.length;
+      this.punchComboStep = 2;
+      return resolveValid(rightSlipCounters, idx, false);
+    }
+
+    // Lowered / staggered / floored targets invite rising Uppercuts, Shovel Hooks & Hooks
     if (this.combatTargetLower && this.lockedTargetDummy) {
       const uppercutPattern: PunchStrikeType[] = [
         'RIGHT_UPPERCUT',
+        'LEFT_SHOVEL_HOOK',
         'LEFT_UPPERCUT',
-        'RIGHT_UPPERCUT',
         'RIGHT_HOOK',
+        'RIGHT_OVERHAND',
+        'JAB',
       ];
-      const pick = uppercutPattern[this.punchComboStep % uppercutPattern.length];
-      this.punchComboStep = (this.punchComboStep + 1) % uppercutPattern.length;
-      return pick;
+      return resolveValid(uppercutPattern, this.punchComboStep, true);
     }
 
-    // Directional left/right lateral bias on opener when circling target with A/D
-    if (this.punchComboStep === 0 && this.hasActiveMoveInput && Math.abs(this.lastMoveLeft) > 0.5) {
-      this.punchComboStep = 1;
-      if (this.lastMoveLeft > 0.5) {
-        const leftOpeners: PunchStrikeType[] = ['LEFT_HOOK', 'LEFT_BODY_HOOK', 'LEFT_UPPERCUT'];
-        const pick = leftOpeners[this.punchOpenerCycle % leftOpeners.length];
-        this.punchOpenerCycle = (this.punchOpenerCycle + 1) % leftOpeners.length;
-        return pick;
+    // Directional WASD boxing intent inside guard (W = linear pressure, A = lead angles, D = rear power, S = inside pocket)
+    if (this.hasActiveMoveInput) {
+      if (this.lastMoveLeft > 0.45) {
+        const leadAngles: PunchStrikeType[] = [
+          'LEFT_HOOK',
+          'LEFT_SHOVEL_HOOK',
+          'LEFT_BODY_HOOK',
+          'LEFT_UPPERCUT',
+          'LEFT_ELBOW',
+          'JAB',
+        ];
+        const idx = (this.punchOpenerCycle + this.punchComboStep) % leadAngles.length;
+        this.punchOpenerCycle = (this.punchOpenerCycle + 1) % leadAngles.length;
+        return resolveValid(leadAngles, idx, true);
       }
-      const rightOpeners: PunchStrikeType[] = ['RIGHT_HOOK', 'RIGHT_BODY_HOOK', 'RIGHT_OVERHAND'];
-      const pick = rightOpeners[this.punchOpenerCycle % rightOpeners.length];
-      this.punchOpenerCycle = (this.punchOpenerCycle + 1) % rightOpeners.length;
-      return pick;
+      if (this.lastMoveLeft < -0.45) {
+        const rearAngles: PunchStrikeType[] = [
+          'RIGHT_HOOK',
+          'RIGHT_BODY_CROSS',
+          'RIGHT_BODY_HOOK',
+          'RIGHT_OVERHAND',
+          'RIGHT_UPPERCUT',
+          'RIGHT_ELBOW',
+          'RIGHT_CROSS',
+        ];
+        const idx = (this.punchOpenerCycle + this.punchComboStep) % rearAngles.length;
+        this.punchOpenerCycle = (this.punchOpenerCycle + 1) % rearAngles.length;
+        return resolveValid(rearAngles, idx, true);
+      }
+      if (this.lastMoveFwd < -0.45) {
+        const insideCounters: PunchStrikeType[] = [
+          'RIGHT_UPPERCUT',
+          'LEFT_SHOVEL_HOOK',
+          'LEFT_UPPERCUT',
+          'RIGHT_ELBOW',
+          'LEFT_ELBOW',
+          'RIGHT_BODY_HOOK',
+        ];
+        return resolveValid(insideCounters, this.punchComboStep, true);
+      }
+      if (this.lastMoveFwd > 0.45) {
+        const linearPressure: PunchStrikeType[] = [
+          'JAB',
+          'RIGHT_CROSS',
+          'LEFT_SHOVEL_HOOK',
+          'RIGHT_BODY_CROSS',
+          'LEFT_HOOK',
+          'RIGHT_OVERHAND',
+        ];
+        return resolveValid(linearPressure, this.punchComboStep, true);
+      }
     }
 
     if (upClose) {
-      // Close-range pocket: inside body hooks, rising uppercuts & sharp elbows
+      // Close-range pocket: inside shovel/body hooks, rising uppercuts & sharp elbows
       const elbowPattern: PunchStrikeType[] = [
-        'LEFT_BODY_HOOK',
+        'LEFT_SHOVEL_HOOK',
         'RIGHT_UPPERCUT',
         'LEFT_HOOK',
         'RIGHT_ELBOW',
@@ -1136,50 +1422,48 @@ export class SanAndreasController {
         'RIGHT_BODY_HOOK',
         'LEFT_ELBOW',
       ];
-      const pick = elbowPattern[this.punchComboStep % elbowPattern.length];
-      this.punchComboStep = (this.punchComboStep + 1) % elbowPattern.length;
-      return pick;
+      return resolveValid(elbowPattern, this.punchComboStep, true);
     }
 
-    // Long closing gap: crisp stepping Jab, Straight Cross, or looping Overhand Right
-    if (this.lockedTargetDummy) {
-      const dist = Math.hypot(
-        this.lockedTargetDummy.x - this.pos.x,
-        this.lockedTargetDummy.z - this.pos.z
-      );
-      const surfaceGap = dist - this.lockedTargetDummy.radius;
-      if (surfaceGap >= 0.82 && this.punchComboStep === 0) {
-        const gapClosers: PunchStrikeType[] = ['JAB', 'RIGHT_OVERHAND', 'RIGHT_CROSS'];
-        const pick = gapClosers[this.punchOpenerCycle % gapClosers.length];
-        this.punchOpenerCycle = (this.punchOpenerCycle + 1) % gapClosers.length;
-        this.punchComboStep = 1;
-        return pick;
-      }
+    // Outer gap-closing range: crisp stepping Jab, Straight Cross, Body Cross, or Overhands
+    if (edgeGap >= 0.78 && this.punchComboStep === 0) {
+      const gapClosers: PunchStrikeType[] = [
+        'JAB',
+        'RIGHT_CROSS',
+        'RIGHT_BODY_CROSS',
+        'RIGHT_OVERHAND',
+        'LEFT_OVERHAND',
+      ];
+      const idx = this.punchOpenerCycle;
+      this.punchOpenerCycle = (this.punchOpenerCycle + 1) % gapClosers.length;
+      this.punchComboStep = 1;
+      return resolveValid(gapClosers, idx, false);
     }
 
-    // Mid/boxing range: orthodox combination mixing straight shots, body rips, hooks, uppercuts & overhands
+    // Mid/boxing range: orthodox combination mixing straight shots, body rips, shovel hooks, hooks & uppercuts
     if (this.punchComboStep === 0) {
-      const advancing = this.hasActiveMoveInput && this.lastMoveFwd > 0.35;
-      if (advancing) {
-        this.punchComboStep = 1;
-        return 'JAB';
-      }
       const openerRotation: PunchStrikeType[] = [
         'JAB',
         'RIGHT_CROSS',
+        'RIGHT_BODY_CROSS',
+        'LEFT_SHOVEL_HOOK',
         'LEFT_HOOK',
         'RIGHT_OVERHAND',
         'LEFT_BODY_HOOK',
         'RIGHT_HOOK',
+        'RIGHT_UPPERCUT',
       ];
-      const opener = openerRotation[this.punchOpenerCycle % openerRotation.length];
+      const idx = this.punchOpenerCycle;
       this.punchOpenerCycle = (this.punchOpenerCycle + 1) % openerRotation.length;
+      const opener = resolveValid(openerRotation, idx, false);
       this.punchComboStep = opener === 'JAB' ? 1 : 2;
       return opener;
     }
 
     const comboChain: PunchStrikeType[] = [
       'RIGHT_CROSS',
+      'LEFT_SHOVEL_HOOK',
+      'RIGHT_BODY_CROSS',
       'LEFT_HOOK',
       'RIGHT_BODY_HOOK',
       'LEFT_UPPERCUT',
@@ -1190,54 +1474,25 @@ export class SanAndreasController {
       'RIGHT_UPPERCUT',
       'LEFT_OVERHAND',
     ];
-    const pick = comboChain[this.punchComboStep % comboChain.length];
-    this.punchComboStep++;
-    return pick;
-  }
-
-  private getPunchStaminaCost(type: PunchStrikeType): number {
-    switch (type) {
-      case 'JAB':
-        return 6.0;
-      case 'RIGHT_CROSS':
-        return 9.0;
-      case 'LEFT_ELBOW':
-      case 'RIGHT_ELBOW':
-        return 9.5;
-      case 'LEFT_BODY_HOOK':
-      case 'RIGHT_BODY_HOOK':
-        return 10.5;
-      case 'LEFT_HOOK':
-      case 'RIGHT_HOOK':
-        return 11.5;
-      case 'LEFT_UPPERCUT':
-      case 'RIGHT_UPPERCUT':
-        return 12.5;
-      case 'LEFT_OVERHAND':
-      case 'RIGHT_OVERHAND':
-      default:
-        return 15.0;
-    }
+    return resolveValid(comboChain, this.punchComboStep, true);
   }
 
   private startPunch(type: PunchStrikeType): void {
     if (!this.canEnterCombatMode()) return;
-    if (!this.settings.infiniteStamina && this.exhaustedTimer > 0) return;
+    if (!this.settings.infiniteStamina && (this.exhaustedTimer > 0 || this.stamina <= 0.1)) return;
     if (!this.lockedTargetDummy) {
       this.findCombatTarget();
     }
 
+    // Pause stamina regeneration during strike; actual stamina drain matches damage landed 1:1
     if (!this.settings.infiniteStamina) {
-      const phys = getPhysiqueModifiers(this.settings.muscle, this.settings.fat);
-      const staminaCost = this.getPunchStaminaCost(type) * phys.staminaDrainMult;
-      this.stamina = Math.max(0, this.stamina - staminaCost);
-      this.punchStaminaDelay = 0.55;
-      if (this.stamina <= 0.1) {
-        this.exhaustedTimer = 2.4;
-        this.sprintMeter = 0;
-        this.punchQueued = false;
-      }
+      this.punchStaminaDelay = 0.60;
     }
+
+    // Consume slip-counter burst once punch fires
+    this.lastSlipCounterWindow = 0;
+    this.combatSlipDir = 0;
+    this.combatSlipTimer = 0;
 
     this.punchType = type;
     this.punchDuration =
@@ -1247,9 +1502,9 @@ export class SanAndreasController {
         ? 0.33
         : type === 'LEFT_ELBOW'
         ? 0.35
-        : type === 'RIGHT_CROSS'
+        : type === 'RIGHT_CROSS' || type === 'RIGHT_BODY_CROSS'
         ? 0.34
-        : type === 'LEFT_BODY_HOOK'
+        : type === 'LEFT_BODY_HOOK' || type === 'LEFT_SHOVEL_HOOK'
         ? 0.36
         : type === 'RIGHT_BODY_HOOK'
         ? 0.38
@@ -1274,10 +1529,16 @@ export class SanAndreasController {
     this.combatStrikeId++;
 
     if (this.lockedTargetDummy) {
-      if (type === 'LEFT_BODY_HOOK' || type === 'RIGHT_BODY_HOOK') {
-        this.lockedTargetWorld.copy(this.lockedTargetChestWorld);
+      if (
+        (type === 'LEFT_BODY_HOOK' ||
+          type === 'RIGHT_BODY_HOOK' ||
+          type === 'LEFT_SHOVEL_HOOK' ||
+          type === 'RIGHT_BODY_CROSS') &&
+        (this.lockedTargetPart === 'HEAD' || this.lockedTargetPart === 'CHEST')
+      ) {
+        this.lockedTargetWorld.copy(this.lockedTargetParts.STOMACH);
       } else {
-        this.lockedTargetWorld.copy(this.lockedTargetHeadWorld);
+        this.lockedTargetWorld.copy(this.lockedTargetParts[this.lockedTargetPart]);
       }
     }
 
@@ -1301,14 +1562,15 @@ export class SanAndreasController {
     const baseLunge =
       type === 'RIGHT_OVERHAND' || type === 'LEFT_OVERHAND'
         ? 2.45
-        : type === 'RIGHT_CROSS'
+        : type === 'RIGHT_CROSS' || type === 'RIGHT_BODY_CROSS'
         ? 2.05
         : type === 'RIGHT_UPPERCUT' || type === 'LEFT_UPPERCUT'
         ? 1.85
         : type === 'RIGHT_HOOK' ||
           type === 'LEFT_HOOK' ||
           type === 'RIGHT_BODY_HOOK' ||
-          type === 'LEFT_BODY_HOOK'
+          type === 'LEFT_BODY_HOOK' ||
+          type === 'LEFT_SHOVEL_HOOK'
         ? 1.75
         : type === 'JAB'
         ? 1.55
@@ -1327,7 +1589,8 @@ export class SanAndreasController {
         type === 'RIGHT_UPPERCUT' ||
         type === 'LEFT_UPPERCUT' ||
         type === 'RIGHT_BODY_HOOK' ||
-        type === 'LEFT_BODY_HOOK'
+        type === 'LEFT_BODY_HOOK' ||
+        type === 'LEFT_SHOVEL_HOOK'
           ? 0.44
           : type === 'RIGHT_HOOK' ||
             type === 'LEFT_HOOK' ||
@@ -1362,18 +1625,23 @@ export class SanAndreasController {
 
     const isElbow = this.punchType === 'RIGHT_ELBOW' || this.punchType === 'LEFT_ELBOW';
     const isJab = this.punchType === 'JAB';
+    const isBodyCross = this.punchType === 'RIGHT_BODY_CROSS';
+    const isShovelHook = this.punchType === 'LEFT_SHOVEL_HOOK';
     const isOverhand =
       this.punchType === 'RIGHT_OVERHAND' || this.punchType === 'LEFT_OVERHAND';
     const isUppercut =
       this.punchType === 'RIGHT_UPPERCUT' || this.punchType === 'LEFT_UPPERCUT';
     const isBodyHook =
-      this.punchType === 'RIGHT_BODY_HOOK' || this.punchType === 'LEFT_BODY_HOOK';
+      this.punchType === 'RIGHT_BODY_HOOK' ||
+      this.punchType === 'LEFT_BODY_HOOK' ||
+      isShovelHook;
     const isHook =
       this.punchType === 'RIGHT_HOOK' || this.punchType === 'LEFT_HOOK' || isBodyHook;
     const isLeftSide =
       isJab ||
       this.punchType === 'LEFT_HOOK' ||
       this.punchType === 'LEFT_BODY_HOOK' ||
+      isShovelHook ||
       this.punchType === 'LEFT_OVERHAND' ||
       this.punchType === 'LEFT_UPPERCUT' ||
       this.punchType === 'LEFT_ELBOW';
@@ -1388,6 +1656,19 @@ export class SanAndreasController {
       : 1.32;
 
     let hitSomething = false;
+    let doorHit = false;
+    let staminaSpent = 0;
+
+    // Sample world coordinates of the actual striking joint (elbow or fist)
+    const strikeJoint = isElbow
+      ? isLeftSide
+        ? this.playerRig.joints.leftElbow
+        : this.playerRig.joints.rightElbow
+      : isLeftSide
+      ? this.playerRig.joints.leftHand
+      : this.playerRig.joints.rightHand;
+    strikeJoint.updateWorldMatrix(true, false);
+    strikeJoint.getWorldPosition(this.combatFistWorldTmp);
 
     for (const dummy of this.world.dummies) {
       if (dummy.health <= 0) continue;
@@ -1404,20 +1685,37 @@ export class SanAndreasController {
       const minDot = dummy === this.lockedTargetDummy ? 0.22 : 0.40;
       if (dot < minDot && dist > PLAYER_RADIUS + dummy.radius + 0.38) continue;
 
-      // Reduced punch damage (~3–10 dmg per hit)
-      const baseDmg = isJab
-        ? 3
-        : isBodyHook ||
-          this.punchType === 'LEFT_HOOK' ||
-          this.punchType === 'LEFT_UPPERCUT' ||
-          this.punchType === 'LEFT_OVERHAND'
-        ? 5
-        : this.punchType === 'RIGHT_CROSS' || this.punchType === 'LEFT_ELBOW'
-        ? 6
-        : this.punchType === 'RIGHT_OVERHAND'
-        ? 8
-        : 7;
-      const dmg = Math.max(2, Math.round(baseDmg * (0.85 + muscleFactor * 0.35)));
+      // Resolve exact struck body part on this dummy from limb proximity + aim/posture bias
+      this.sampleDummyBodyParts(dummy, this.combatPartsTmp);
+      let hitBodyPart: HitBodyPart = 'HEAD';
+      let bestPartScore = Infinity;
+      for (const part of HIT_BODY_PARTS) {
+        const pt = this.combatPartsTmp[part];
+        let score = this.combatFistWorldTmp.distanceTo(pt);
+        if (dummy === this.lockedTargetDummy && part === this.lockedTargetPart) {
+          score -= 0.08;
+        }
+        if (this.crouching) {
+          if (part === 'STOMACH' || part === 'L_LEG' || part === 'R_LEG') score -= 0.12;
+          else if (part === 'HEAD') score += 0.26;
+        }
+        if (isBodyHook || isBodyCross) {
+          if (part === 'STOMACH') score -= 0.14;
+          else if (part === 'CHEST') score -= 0.05;
+        } else if (isUppercut) {
+          if (part === 'HEAD') score -= 0.06;
+          else if (part === 'STOMACH') score -= 0.04;
+        } else if (isOverhand && part === 'HEAD') {
+          score -= 0.08;
+        }
+        if (score < bestPartScore) {
+          bestPartScore = score;
+          hitBodyPart = part;
+        }
+      }
+
+      const baseDmg = PUNCH_BODY_DAMAGE_TABLE[this.punchType][hitBodyPart];
+      const dmg = Math.max(2, Math.round(baseDmg * (0.90 + muscleFactor * 0.20)));
 
       if (!dummy.infiniteHealth) {
         dummy.health = Math.max(0, dummy.health - dmg);
@@ -1425,45 +1723,76 @@ export class SanAndreasController {
         dummy.health = dummy.maxHealth;
       }
       dummy.lastDamageDealt = dmg;
+      dummy.lastHitBodyPart = hitBodyPart;
       dummy.totalDamageDealt = (dummy.totalDamageDealt ?? 0) + dmg;
       dummy.damageFlashTimer = 1.45;
       dummy.updateHealthBar();
 
+      this.combatComboCount += 1;
+      this.combatComboDamage += dmg;
+      this.combatComboResetTimer = 2.4;
+      this.lastStrikeLandedType = this.punchType;
+      this.lastStrikeLandedPart = hitBodyPart;
+      this.lastStrikeLandedDamage = dmg;
+
+      // 1:1 stamina drain matching damage dealt
+      staminaSpent += dmg;
+
       const knockDirX = dist > 1e-4 ? dx / dist : fwdX;
       const knockDirZ = dist > 1e-4 ? dz / dist : fwdZ;
+      const partImpactMult =
+        hitBodyPart === 'HEAD'
+          ? 1.18
+          : hitBodyPart === 'STOMACH'
+          ? 1.10
+          : hitBodyPart === 'L_LEG' || hitBodyPart === 'R_LEG'
+          ? 1.08
+          : 1.0;
       const knockStrength =
         (isJab
-          ? 2.6
+          ? 3.8
           : isOverhand
-          ? 5.8
-          : isUppercut
-          ? 5.0
-          : isBodyHook
-          ? 4.7
+          ? 7.8
+          : isUppercut || isShovelHook
+          ? 6.8
+          : isBodyHook || isBodyCross
+          ? 6.4
           : isHook || isElbow
-          ? 5.0
-          : 4.6) *
-        (0.9 + muscleFactor * 0.35);
+          ? 6.8
+          : 6.0) *
+        (0.92 + muscleFactor * 0.30) *
+        partImpactMult;
+
       const lateralWhip =
         this.punchType === 'RIGHT_HOOK' ||
         this.punchType === 'RIGHT_BODY_HOOK' ||
         this.punchType === 'RIGHT_ELBOW' ||
         this.punchType === 'RIGHT_OVERHAND'
-          ? 2.4
+          ? 3.2
           : this.punchType === 'LEFT_HOOK' ||
             this.punchType === 'LEFT_BODY_HOOK' ||
+            isShovelHook ||
             this.punchType === 'LEFT_ELBOW' ||
             this.punchType === 'LEFT_OVERHAND'
-          ? -2.4
+          ? -3.2
+          : hitBodyPart === 'L_ARM' || hitBodyPart === 'L_LEG'
+          ? -1.6
+          : hitBodyPart === 'R_ARM' || hitBodyPart === 'R_LEG'
+          ? 1.6
           : 0;
+
       const impWorldY = isUppercut
-        ? 4.8
+        ? 5.6
+        : isShovelHook
+        ? 2.2
         : isOverhand
-        ? -3.8
-        : isBodyHook
-        ? -1.65
-        : this.lockedTargetDummy === dummy && this.lockedTargetPart === 'head'
-        ? 0.65
+        ? -4.4
+        : isBodyHook || isBodyCross || hitBodyPart === 'STOMACH'
+        ? -2.1
+        : hitBodyPart === 'HEAD'
+        ? 1.15
+        : hitBodyPart === 'L_LEG' || hitBodyPart === 'R_LEG'
+        ? -1.4
         : -0.75;
 
       const impWorldX = knockDirX * knockStrength + leftX * lateralWhip;
@@ -1473,61 +1802,44 @@ export class SanAndreasController {
           impWorldX,
           impWorldZ,
           knockStrength,
-          !this.crouching && !isBodyHook,
+          hitBodyPart === 'HEAD' || hitBodyPart === 'CHEST',
           impWorldY,
-          this.punchType
+          this.punchType,
+          hitBodyPart
         );
       } else {
         dummy.tiltVelX += impWorldX;
         dummy.tiltVelZ += impWorldZ;
       }
 
-      // Compute exact contact point using striking fist world coordinates
-      const fistJoint = isLeftSide ? this.playerRig.joints.leftHand : this.playerRig.joints.rightHand;
-      fistJoint.updateWorldMatrix(true, false);
-      fistJoint.getWorldPosition(this.combatFistWorldTmp);
-
-      const fallbackY = THREE.MathUtils.clamp(
-        this.pos.y + (this.crouching ? 0.88 : isBodyHook ? 1.16 : isUppercut ? 1.24 : 1.44),
-        dummy.baseY + 0.45,
-        dummy.baseY + dummy.height - 0.15
-      );
-      const contactX =
-        this.lockedTargetDummy === dummy
-          ? THREE.MathUtils.lerp(this.combatFistWorldTmp.x, this.lockedTargetWorld.x, 0.5)
-          : dummy.x - knockDirX * dummy.radius;
-      const contactY =
-        this.lockedTargetDummy === dummy
-          ? THREE.MathUtils.lerp(this.combatFistWorldTmp.y, this.lockedTargetWorld.y, 0.5)
-          : fallbackY;
-      const contactZ =
-        this.lockedTargetDummy === dummy
-          ? THREE.MathUtils.lerp(this.combatFistWorldTmp.z, this.lockedTargetWorld.z, 0.5)
-          : dummy.z - knockDirZ * dummy.radius;
+      const targetPartPt = this.combatPartsTmp[hitBodyPart];
+      const contactX = THREE.MathUtils.lerp(this.combatFistWorldTmp.x, targetPartPt.x, 0.55);
+      const contactY = THREE.MathUtils.lerp(this.combatFistWorldTmp.y, targetPartPt.y, 0.55);
+      const contactZ = THREE.MathUtils.lerp(this.combatFistWorldTmp.z, targetPartPt.z, 0.55);
 
       this.spawnFloorImpact(
         contactX,
         contactY,
         contactZ,
-        isJab ? 0.45 : isOverhand ? 0.92 : isElbow || isUppercut ? 0.84 : isBodyHook ? 0.78 : 0.72
+        isJab ? 0.45 : isOverhand ? 0.96 : isElbow || isUppercut ? 0.88 : isBodyHook || isBodyCross ? 0.80 : 0.74
       );
 
       // Spring-driven arm collision recoil + hit-stop + heavy camera recoil
       this.combatImpactSeq++;
       this.combatImpactSide = strikeSide;
       this.combatImpactDirWorld.set(impWorldX, impWorldY * 0.35, impWorldZ).normalize();
-      this.combatImpactStrength = isJab ? 0.65 : isOverhand ? 1.55 : isUppercut ? 1.35 : 1.15;
+      this.combatImpactStrength = isJab ? 0.65 : isOverhand ? 1.55 : isUppercut || isShovelHook ? 1.35 : 1.15;
 
       this.punchHitStopTimer = isJab
         ? 0.018
         : isOverhand || isElbow
         ? 0.048
-        : isUppercut || isBodyHook
+        : isUppercut || isBodyHook || isBodyCross
         ? 0.040
         : 0.032;
 
-      this.camImpactVel -= isJab ? 1.1 : isOverhand ? 2.6 : isUppercut || isBodyHook ? 2.2 : 1.95;
-      this.camFovKick += isJab ? 0.9 : isOverhand ? 2.4 : isUppercut || isBodyHook ? 1.9 : 1.6;
+      this.camImpactVel -= isJab ? 1.1 : isOverhand ? 2.6 : isUppercut || isBodyHook || isBodyCross ? 2.2 : 1.95;
+      this.camFovKick += isJab ? 0.9 : isOverhand ? 2.4 : isUppercut || isBodyHook || isBodyCross ? 1.9 : 1.6;
       this.camPunchRollVel += strikeSide * (isJab ? 0.14 : isOverhand ? 0.38 : 0.26);
       hitSomething = true;
     }
@@ -1568,8 +1880,20 @@ export class SanAndreasController {
           this.camImpactVel -= 0.95;
           this.camFovKick += 1.0;
           this.camPunchRollVel += strikeSide * 0.18;
+          doorHit = true;
           break;
         }
+      }
+      staminaSpent = doorHit ? (isJab ? 4 : 6) : isJab ? 2.5 : isOverhand ? 5.5 : 4.0;
+    }
+
+    if (!this.settings.infiniteStamina && staminaSpent > 0) {
+      this.stamina = Math.max(0, this.stamina - staminaSpent);
+      this.punchStaminaDelay = 0.60;
+      if (this.stamina <= 0.1) {
+        this.exhaustedTimer = 2.4;
+        this.sprintMeter = 0;
+        this.punchQueued = false;
       }
     }
   }
@@ -2394,6 +2718,19 @@ export class SanAndreasController {
     if (this.punchStaminaDelay > 0) {
       this.punchStaminaDelay = Math.max(0, this.punchStaminaDelay - dt);
     }
+    if (this.lastSlipCounterWindow > 0) {
+      this.lastSlipCounterWindow = Math.max(0, this.lastSlipCounterWindow - dt);
+      if (this.lastSlipCounterWindow === 0) {
+        this.lastSlipSide = 0;
+      }
+    }
+    if (this.combatComboResetTimer > 0) {
+      this.combatComboResetTimer = Math.max(0, this.combatComboResetTimer - dt);
+      if (this.combatComboResetTimer === 0) {
+        this.combatComboCount = 0;
+        this.combatComboDamage = 0;
+      }
+    }
 
     this.physics.stepWorld(dt);
 
@@ -3013,6 +3350,30 @@ export class SanAndreasController {
         this.combatTargetLower = false;
       }
 
+      if (this.attackModeActive && this.punchTimer <= 0) {
+        const qHeld = this.keys.has('KeyQ');
+        const eHeld = this.keys.has('KeyE');
+        if (qHeld && !eHeld) {
+          this.combatSlipDir = -1;
+          this.lastSlipSide = -1;
+          this.lastSlipCounterWindow = Math.max(this.lastSlipCounterWindow, 0.38);
+        } else if (eHeld && !qHeld) {
+          this.combatSlipDir = 1;
+          this.lastSlipSide = 1;
+          this.lastSlipCounterWindow = Math.max(this.lastSlipCounterWindow, 0.38);
+        } else if (this.combatSlipTimer > 0) {
+          this.combatSlipTimer = Math.max(0, this.combatSlipTimer - dt);
+          if (this.combatSlipTimer === 0) {
+            this.combatSlipDir = 0;
+          }
+        } else {
+          this.combatSlipDir = 0;
+        }
+      } else {
+        this.combatSlipDir = 0;
+        this.combatSlipTimer = 0;
+      }
+
       if (this.punchTimer > 0) {
         let combatDt = dt;
         if (this.punchHitStopTimer > 0) {
@@ -3027,8 +3388,10 @@ export class SanAndreasController {
             ? 0.24
             : this.punchType === 'RIGHT_ELBOW' || this.punchType === 'LEFT_ELBOW'
             ? 0.29
-            : this.punchType === 'RIGHT_CROSS'
+            : this.punchType === 'RIGHT_CROSS' || this.punchType === 'RIGHT_BODY_CROSS'
             ? 0.28
+            : this.punchType === 'LEFT_SHOVEL_HOOK'
+            ? 0.30
             : this.punchType === 'RIGHT_BODY_HOOK' || this.punchType === 'LEFT_BODY_HOOK'
             ? 0.31
             : this.punchType === 'RIGHT_UPPERCUT' || this.punchType === 'LEFT_UPPERCUT'
@@ -3969,6 +4332,7 @@ export class SanAndreasController {
           combatImpactDirWorld: this.combatImpactDirWorld,
           combatImpactStrength: this.combatImpactStrength,
           combatTargetLower: this.combatTargetLower,
+          combatSlip: this.attackModeActive ? this.combatSlipDir : 0,
           sampleSurfaceHeight: this.sampleSurfaceAtFoot,
           updateDuffelPhysics: this.playerRig.updateDuffelPhysics,
         });
@@ -3985,6 +4349,16 @@ export class SanAndreasController {
           : Math.hypot(this.vel.x, this.vel.z);
         const deg = ((THREE.MathUtils.radToDeg(this.currentRotation) % 360) + 360) % 360;
         const phys = getPhysiqueModifiers(this.settings.muscle, this.settings.fat);
+        let combatRangeLabel: string | undefined;
+        if ((this.attackModeActive || this.punchTimer > 0) && this.lockedTargetDummy) {
+          const gap = this.getActiveCombatEdgeGap();
+          combatRangeLabel =
+            gap <= 0.44
+              ? `In Pocket · ${gap.toFixed(2)}m`
+              : gap <= 0.98
+              ? `Boxing Range · ${gap.toFixed(2)}m`
+              : `Outer Range · ${gap.toFixed(2)}m`;
+        }
         this.onTelemetry({
           state: this.state,
           moveBlendRatio: this.moveBlendRatio,
@@ -4010,6 +4384,14 @@ export class SanAndreasController {
           altitude: this.pos.y,
           facingDeg: Math.round(deg),
           pointerLocked: this.pointerLocked,
+          combatGuardActive: this.attackModeActive || this.punchTimer > 0,
+          combatRangeLabel,
+          lastStrikeType: this.lastStrikeLandedType,
+          lastHitPart: this.lastStrikeLandedPart,
+          lastStrikeDamage: this.lastStrikeLandedDamage,
+          combatComboCount: this.combatComboCount,
+          combatComboDamage: this.combatComboDamage,
+          combatSlipDir: this.attackModeActive ? this.combatSlipDir : 0,
         });
       }
     }

@@ -27,16 +27,29 @@ export type ClimbMode = 'LOW' | 'TALL' | 'VAULT' | 'VAULT_LOW';
 export type PunchStrikeType =
   | 'JAB'
   | 'RIGHT_CROSS'
+  | 'RIGHT_BODY_CROSS'
   | 'RIGHT_HOOK'
   | 'LEFT_HOOK'
   | 'RIGHT_BODY_HOOK'
   | 'LEFT_BODY_HOOK'
+  | 'LEFT_SHOVEL_HOOK'
   | 'RIGHT_OVERHAND'
   | 'LEFT_OVERHAND'
   | 'RIGHT_UPPERCUT'
   | 'LEFT_UPPERCUT'
   | 'RIGHT_ELBOW'
   | 'LEFT_ELBOW';
+
+export type HitBodyPart =
+  | 'HEAD'
+  | 'CHEST'
+  | 'STOMACH'
+  | 'L_ARM'
+  | 'R_ARM'
+  | 'L_LEG'
+  | 'R_LEG';
+
+export type HitBodyPartPoints = Record<HitBodyPart, THREE.Vector3>;
 
 export type ControlScheme = 'modern' | 'classic_sa';
 
@@ -64,6 +77,10 @@ export interface HudTelemetry {
   sprintMeter: number; // 0.0 -> 10.0 (CPlayerPed PLAYER_SPRINT_SET)
   speed: number; // m/s
   verticalSpeed: number; // m/s
+  moveFwd: number; // -1 (back) .. +1 (forward) in character space
+  moveLeft: number; // -1 (right) .. +1 (left) in character space
+  movingBackward: boolean;
+  previewClipId: string | null;
   health: number; // 0 to maxHealth
   maxHealth: number;
   recentDamage: number; // >0 briefly after taking fall damage
@@ -79,10 +96,14 @@ export interface HudTelemetry {
   altitude: number;
   facingDeg: number;
   pointerLocked: boolean;
-  moveFwd: number; // -1 (back) .. +1 (forward) in character space
-  moveLeft: number; // -1 (right) .. +1 (left) in character space
-  movingBackward: boolean;
-  previewClipId: string | null;
+  combatGuardActive?: boolean;
+  combatRangeLabel?: string | null;
+  lastStrikeType?: PunchStrikeType | null;
+  lastHitPart?: HitBodyPart | null;
+  lastStrikeDamage?: number;
+  combatComboCount?: number;
+  combatComboDamage?: number;
+  combatSlipDir?: -1 | 0 | 1;
 }
 
 export interface WorldBoxCollider {
@@ -142,6 +163,7 @@ export interface FightingDummy {
   maxHealth: number;
   infiniteHealth?: boolean;
   lastDamageDealt?: number;
+  lastHitBodyPart?: HitBodyPart;
   totalDamageDealt?: number;
   damageFlashTimer?: number;
   tiltX: number;
@@ -150,13 +172,15 @@ export interface FightingDummy {
   tiltVelZ: number;
   updateHealthBar: () => void;
   getCombatTargetPoints?: (outHead: THREE.Vector3, outChest: THREE.Vector3) => void;
+  getCombatBodyPartPoints?: (out: HitBodyPartPoints) => void;
   applyHitImpulse?: (
     impWorldX: number,
     impWorldZ: number,
     strength: number,
     isHigh: boolean,
     impWorldY?: number,
-    strikeType?: PunchStrikeType
+    strikeType?: PunchStrikeType,
+    hitBodyPart?: HitBodyPart
   ) => boolean | void;
   stepArticulation?: (dt: number) => void;
   resetArticulation?: () => void;

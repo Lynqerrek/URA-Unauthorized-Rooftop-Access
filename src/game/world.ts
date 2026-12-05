@@ -4,7 +4,16 @@ import { ActiveHumanoidRagdoll, RagdollEngine } from './ragdollEngine';
 import { HumanDummyBoxingStance } from './locomotion/dummyStance';
 import { createHumanDummyRig } from './playerModel';
 import { ProceduralTextureSet } from './textures';
-import { FightingDummy, LadderVolume, SurfaceType, SwingingDoor, WorldBoxCollider, WorldSweeper } from './types';
+import {
+  FightingDummy,
+  HitBodyPart,
+  HitBodyPartPoints,
+  LadderVolume,
+  SurfaceType,
+  SwingingDoor,
+  WorldBoxCollider,
+  WorldSweeper,
+} from './types';
 
 export interface WorldEnvironment {
   group: THREE.Group;
@@ -787,6 +796,20 @@ export function createSanAndreasWorld(
       tiltZ: 0,
       tiltVelX: 0,
       tiltVelZ: 0,
+      getCombatBodyPartPoints: (out: HitBodyPartPoints) => {
+        const cx = dummyObj.x;
+        const cz = dummyObj.z;
+        const by = dummyObj.baseY;
+        const tx = dummyObj.tiltX;
+        const tz = dummyObj.tiltZ;
+        out.HEAD.set(cx + tx * 1.15, by + 1.54, cz + tz * 1.15);
+        out.CHEST.set(cx + tx * 0.85, by + 1.18, cz + tz * 0.85);
+        out.STOMACH.set(cx + tx * 0.62, by + 0.90, cz + tz * 0.62);
+        out.L_ARM.set(cx + tx * 0.80, by + 1.14, cz + tz * 0.80 + 0.22);
+        out.R_ARM.set(cx + tx * 0.80, by + 1.14, cz + tz * 0.80 - 0.22);
+        out.L_LEG.set(cx + tx * 0.30, by + 0.46, cz + tz * 0.30 + 0.12);
+        out.R_LEG.set(cx + tx * 0.30, by + 0.46, cz + tz * 0.30 - 0.12);
+      },
       updateHealthBar: () => {
         if (!hpCtx) return;
 
@@ -840,6 +863,92 @@ export function createSanAndreasWorld(
   const sampleWorldGround = (x: number, z: number, refY: number): number =>
     sampleWorldGroundHeight(colliders, getBaseSurfaceAt, x, z, refY);
 
+  const resolveStandClearance = (
+    x: number,
+    z: number,
+    floorY: number,
+    radius: number
+  ): { x: number; z: number } => {
+    let rx = THREE.MathUtils.clamp(x, -44, 44);
+    let rz = THREE.MathUtils.clamp(z, -44, 44);
+    for (let pass = 0; pass < 4; pass++) {
+      for (const box of colliders) {
+        if (box.maxY <= floorY + 0.28 || box.minY >= floorY + 1.78) continue;
+        const cx = THREE.MathUtils.clamp(rx, box.minX, box.maxX);
+        const cz = THREE.MathUtils.clamp(rz, box.minZ, box.maxZ);
+        const dx = rx - cx;
+        const dz = rz - cz;
+        const distSq = dx * dx + dz * dz;
+        if (distSq < radius * radius) {
+          if (distSq > 1e-6) {
+            const dist = Math.sqrt(distSq);
+            const pen = radius - dist;
+            rx += (dx / dist) * pen;
+            rz += (dz / dist) * pen;
+          } else {
+            const penLeft = Math.abs(rx - box.minX);
+            const penRight = Math.abs(box.maxX - rx);
+            const penFront = Math.abs(rz - box.minZ);
+            const penBack = Math.abs(box.maxZ - rz);
+            const m = Math.min(penLeft, penRight, penFront, penBack);
+            if (m === penLeft) rx = box.minX - radius;
+            else if (m === penRight) rx = box.maxX + radius;
+            else if (m === penFront) rz = box.minZ - radius;
+            else rz = box.maxZ + radius;
+          }
+        }
+      }
+      for (const door of doors) {
+        if (floorY + 1.75 <= door.baseY || floorY >= door.baseY + door.height) continue;
+        const c = Math.cos(door.angle);
+        const s = Math.sin(door.angle);
+        const leafX = door.closedDirX * c + door.closedDirZ * s;
+        const leafZ = -door.closedDirX * s + door.closedDirZ * c;
+        const normX = leafZ;
+        const normZ = -leafX;
+        const relX = rx - door.hingeX;
+        const relZ = rz - door.hingeZ;
+        const r = THREE.MathUtils.clamp(relX * leafX + relZ * leafZ, 0, door.width);
+        const cx = door.hingeX + leafX * r;
+        const cz = door.hingeZ + leafZ * r;
+        const dx = rx - cx;
+        const dz = rz - cz;
+        const dist = Math.hypot(dx, dz);
+        const minDist = radius + door.thickness * 0.5 + 0.04;
+        if (dist < minDist) {
+          const sideSign = relX * normX + relZ * normZ >= 0 ? 1 : -1;
+          const nx = dist > 1e-5 ? dx / dist : normX * sideSign;
+          const nz = dist > 1e-5 ? dz / dist : normZ * sideSign;
+          const pen = minDist - dist;
+          rx += nx * pen;
+          rz += nz * pen;
+        }
+      }
+    }
+    return { x: rx, z: rz };
+  };
+
+  const formatHitPartTag = (part?: HitBodyPart): string => {
+    switch (part) {
+      case 'HEAD':
+        return 'HEAD';
+      case 'CHEST':
+        return 'CHEST';
+      case 'STOMACH':
+        return 'GUT';
+      case 'L_ARM':
+        return 'L.ARM';
+      case 'R_ARM':
+        return 'R.ARM';
+      case 'L_LEG':
+        return 'L.LEG';
+      case 'R_LEG':
+        return 'R.LEG';
+      default:
+        return '';
+    }
+  };
+
   // 13. Articulated Human Sparring Dummy (Procedural boxing recoil while alive, 200 HP -> Edge-Slip Ragdoll collapse on KO)
   {
     const dummyX = 5.5;
@@ -880,7 +989,8 @@ export function createSanAndreasWorld(
       baseY,
       dummyZ,
       initYaw,
-      colliders
+      colliders,
+      doors
     );
 
     const ragdollOpts = {
@@ -889,6 +999,7 @@ export function createSanAndreasWorld(
       autoGetUp: false,
       syncRootToWorldZero: false,
       baseGroundSampler: (x: number, z: number) => (getBaseSurfaceAt(x, z) === 'asphalt' ? 0.022 : 0.0),
+      doors,
     };
     const deathRagdoll = ragdollEngine
       ? ragdollEngine.createHumanoidRagdoll(
@@ -945,6 +1056,13 @@ export function createSanAndreasWorld(
           stance.getCombatTargetPoints(outHead, outChest);
         }
       },
+      getCombatBodyPartPoints: (out) => {
+        if (isDeadRagdoll) {
+          deathRagdoll.getCombatBodyPartPoints(out);
+        } else {
+          stance.getCombatBodyPartPoints(out);
+        }
+      },
       updateHealthBar: () => {
         if (!hpCtx) return;
         const hpCur = Math.max(0, Math.ceil(dummyObj.health));
@@ -954,6 +1072,7 @@ export function createSanAndreasWorld(
         const flash = THREE.MathUtils.clamp((dummyObj.damageFlashTimer ?? 0) / 1.4, 0, 1);
         const isKO = dummyObj.health <= 0;
         const isGettingUp = isDeadRagdoll && deathRagdoll.mode === 'GET_UP';
+        const partTag = formatHitPartTag(dummyObj.lastHitBodyPart);
 
         hpCtx.clearRect(0, 0, hpCanvas.width, hpCanvas.height);
 
@@ -984,10 +1103,11 @@ export function createSanAndreasWorld(
           hpCtx.fillRect(18, 34, Math.max(2, Math.round(252 * hpRatio)), 10);
         }
 
-        hpCtx.font = '700 16px "JetBrains Mono", monospace';
+        hpCtx.font = '700 15px "JetBrains Mono", monospace';
         hpCtx.textAlign = 'left';
         hpCtx.fillStyle = flash > 0.05 ? '#fca5a5' : '#e7e5e4';
-        const lastLabel = lastDmg > 0 ? `-${lastDmg} DMG` : '0 DMG';
+        const lastLabel =
+          lastDmg > 0 ? (partTag ? `-${lastDmg} ${partTag}` : `-${lastDmg} DMG`) : '0 DMG';
         hpCtx.fillText(lastLabel, 18, 66);
 
         hpCtx.font = '600 14px "JetBrains Mono", monospace';
@@ -997,7 +1117,7 @@ export function createSanAndreasWorld(
 
         hpTex.needsUpdate = true;
       },
-      applyHitImpulse: (impWorldX, impWorldZ, strength, isHigh, impWorldY = 0, strikeType) => {
+      applyHitImpulse: (impWorldX, impWorldZ, strength, isHigh, impWorldY = 0, strikeType, hitBodyPart) => {
         if (dummyObj.health <= 0) {
           if (!isDeadRagdoll) {
             isDeadRagdoll = true;
@@ -1011,7 +1131,8 @@ export function createSanAndreasWorld(
               strength,
               isHigh,
               strikeType,
-              initYaw
+              initYaw,
+              hitBodyPart
             );
             deathRagdoll.getPelvisPosition(_pelTmp);
             dummyObj.x = _pelTmp.x;
@@ -1019,7 +1140,7 @@ export function createSanAndreasWorld(
           }
           return;
         }
-        stance.applyHitImpulse(impWorldX, impWorldZ, strength, isHigh, impWorldY, strikeType);
+        stance.applyHitImpulse(impWorldX, impWorldZ, strength, isHigh, impWorldY, strikeType, hitBodyPart);
       },
       stepArticulation: (dt) => {
         if ((dummyObj.damageFlashTimer ?? 0) > 0) {
@@ -1043,8 +1164,10 @@ export function createSanAndreasWorld(
 
           if (deathRagdoll.hasFinishedRecovery()) {
             const recoveredYaw = deathRagdoll.getCurrentYaw();
-            const standX = THREE.MathUtils.clamp(_pelTmp.x, -44, 44);
-            const standZ = THREE.MathUtils.clamp(_pelTmp.z, -44, 44);
+            const preStandY = sampleWorldGround(_pelTmp.x, _pelTmp.z, _pelTmp.y + 0.5);
+            const cleared = resolveStandClearance(_pelTmp.x, _pelTmp.z, preStandY, dummyRadius + 0.02);
+            const standX = cleared.x;
+            const standZ = cleared.z;
             const standY = sampleWorldGround(standX, standZ, _pelTmp.y + 0.5);
             isDeadRagdoll = false;
             koFloorTimer = 0;
@@ -1060,6 +1183,7 @@ export function createSanAndreasWorld(
             dummyObj.height = 1.82;
             dummyObj.health = maxHealth;
             dummyObj.lastDamageDealt = 0;
+            dummyObj.lastHitBodyPart = undefined;
             dummyObj.updateHealthBar();
             hpSprite.position.set(standX, standY + 2.12, standZ);
             return;
@@ -1157,6 +1281,7 @@ export function createSanAndreasWorld(
       autoGetUp: true,
       returnToActiveStandAfterGetUp: true,
       baseGroundSampler: (x: number, z: number) => (getBaseSurfaceAt(x, z) === 'asphalt' ? 0.022 : 0.0),
+      doors,
     };
     const standingRagdoll = ragdollEngine
       ? ragdollEngine.createHumanoidRagdoll(
@@ -1207,11 +1332,15 @@ export function createSanAndreasWorld(
       getCombatTargetPoints: (outHead, outChest) => {
         standingRagdoll.getCombatTargetPoints(outHead, outChest);
       },
+      getCombatBodyPartPoints: (out) => {
+        standingRagdoll.getCombatBodyPartPoints(out);
+      },
       updateHealthBar: () => {
         if (!statusCtx) return;
         const mode = standingRagdoll.mode;
         const flash = THREE.MathUtils.clamp((ragDummyObj.damageFlashTimer ?? 0) / 1.4, 0, 1);
         const lastDmg = Math.max(0, Math.round(ragDummyObj.lastDamageDealt ?? 0));
+        const partTag = formatHitPartTag(ragDummyObj.lastHitBodyPart);
 
         const stateLabel =
           mode === 'GET_UP' ? 'STANDING UP' : mode === 'LIMP' ? 'FALLEN' : 'BALANCING';
@@ -1249,7 +1378,9 @@ export function createSanAndreasWorld(
         statusCtx.font = '600 14px "JetBrains Mono", monospace';
         statusCtx.textAlign = 'left';
         statusCtx.fillStyle = flash > 0.05 ? '#fca5a5' : '#e7e5e4';
-        statusCtx.fillText(lastDmg > 0 ? `HIT ${lastDmg}` : 'SHOVE / PUNCH', 18, 64);
+        const hitLabel =
+          lastDmg > 0 ? (partTag ? `HIT ${lastDmg} ${partTag}` : `HIT ${lastDmg}`) : 'SHOVE / PUNCH';
+        statusCtx.fillText(hitLabel, 18, 64);
 
         statusCtx.textAlign = 'right';
         statusCtx.fillStyle = '#d6d3d1';
@@ -1257,7 +1388,7 @@ export function createSanAndreasWorld(
 
         statusTex.needsUpdate = true;
       },
-      applyHitImpulse: (impWorldX, impWorldZ, strength, isHigh, impWorldY = 0, strikeType) => {
+      applyHitImpulse: (impWorldX, impWorldZ, strength, isHigh, impWorldY = 0, strikeType, hitBodyPart) => {
         const prevMode = standingRagdoll.mode;
         standingRagdoll.applyStandingImpulse(
           impWorldX,
@@ -1265,7 +1396,8 @@ export function createSanAndreasWorld(
           impWorldZ,
           strength,
           isHigh,
-          strikeType
+          strikeType,
+          hitBodyPart
         );
         if (prevMode === 'ACTIVE_STAND' && standingRagdoll.mode === 'LIMP') {
           knockdowns += 1;

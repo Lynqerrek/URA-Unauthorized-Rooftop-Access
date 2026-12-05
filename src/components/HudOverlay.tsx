@@ -9,8 +9,10 @@ import { getPhysiqueModifiers } from '../game/physique';
 import {
   ControlScheme,
   ControllerSettings,
+  HitBodyPart,
   HudTelemetry,
   MovementState,
+  PunchStrikeType,
 } from '../game/types';
 
 interface HudOverlayProps {
@@ -42,6 +44,33 @@ const STATE_LABELS: Record<MovementState, string> = {
   LAND_HARD: 'Hard Landing',
   WALL_SLAM: 'Wall Impact',
   RAGDOLL_FALL: 'Ragdoll',
+};
+
+const STRIKE_LABELS: Record<PunchStrikeType, string> = {
+  JAB: 'Lead Jab',
+  RIGHT_CROSS: 'Rear Cross',
+  RIGHT_BODY_CROSS: 'Body Cross',
+  LEFT_HOOK: 'Left Hook',
+  RIGHT_HOOK: 'Right Hook',
+  LEFT_BODY_HOOK: 'Left Body Hook',
+  RIGHT_BODY_HOOK: 'Right Body Hook',
+  LEFT_SHOVEL_HOOK: 'Shovel Hook',
+  LEFT_UPPERCUT: 'Left Uppercut',
+  RIGHT_UPPERCUT: 'Right Uppercut',
+  LEFT_OVERHAND: 'Left Overhand',
+  RIGHT_OVERHAND: 'Right Overhand',
+  LEFT_ELBOW: 'Left Elbow',
+  RIGHT_ELBOW: 'Right Elbow',
+};
+
+const BODY_PART_LABELS: Record<HitBodyPart, string> = {
+  HEAD: 'Head',
+  CHEST: 'Chest',
+  STOMACH: 'Body',
+  L_ARM: 'Lead Arm',
+  R_ARM: 'Rear Arm',
+  L_LEG: 'Lead Leg',
+  R_LEG: 'Rear Leg',
 };
 
 function getDirectionSuffix(moveFwd: number, moveLeft: number): string {
@@ -216,6 +245,71 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             </span>
           </div>
         </div>
+
+        {/* Contextual Boxing Trainer Readout (Visible while guarding or mid-combo) */}
+        {(telemetry.combatGuardActive ||
+          (telemetry.combatComboCount ?? 0) > 0 ||
+          (telemetry.lastStrikeDamage ?? 0) > 0) && (
+          <div className="pointer-events-auto min-w-[240px] max-w-xs rounded-md border border-white/12 bg-[#14171c]/92 px-3.5 py-2.5 text-stone-100 shadow-lg">
+            <div className="flex items-center justify-between gap-3">
+              <span className="font-display text-xs font-semibold tracking-wider text-stone-200 uppercase">
+                Boxing Trainer
+              </span>
+              <div className="flex items-center gap-1.5">
+                {telemetry.combatSlipDir === -1 && (
+                  <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300">
+                    SLIP LEFT
+                  </span>
+                )}
+                {telemetry.combatSlipDir === 1 && (
+                  <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300">
+                    SLIP RIGHT
+                  </span>
+                )}
+                <span className="font-mono-tabular rounded bg-white/8 px-1.5 py-0.5 text-[10px] font-medium text-[#7ce07d]">
+                  {telemetry.combatRangeLabel ?? 'Shadowboxing'}
+                </span>
+              </div>
+            </div>
+
+            <div className="mt-2 flex items-baseline justify-between gap-4 text-xs">
+              {telemetry.lastStrikeType && telemetry.lastHitPart && (telemetry.lastStrikeDamage ?? 0) > 0 ? (
+                <div className="flex items-center gap-1.5">
+                  <span className="font-medium text-stone-100">
+                    {STRIKE_LABELS[telemetry.lastStrikeType]}
+                  </span>
+                  <span className="text-stone-500">·</span>
+                  <span className="text-stone-300">
+                    {BODY_PART_LABELS[telemetry.lastHitPart]}
+                  </span>
+                </div>
+              ) : (
+                <span className="text-stone-400">Guard Up · Ready</span>
+              )}
+
+              {(telemetry.lastStrikeDamage ?? 0) > 0 && (
+                <span className="font-mono-tabular text-[11px] font-semibold text-amber-300">
+                  {telemetry.lastStrikeDamage} DMG
+                </span>
+              )}
+            </div>
+
+            {(telemetry.combatComboCount ?? 0) > 0 && (
+              <div className="mt-1.5 flex items-center justify-between border-t border-white/8 pt-1.5 text-[11px]">
+                <span className="font-mono-tabular font-semibold text-[#9df29e]">
+                  {telemetry.combatComboCount}x Combo Streak
+                </span>
+                <span className="font-mono-tabular text-stone-300">
+                  {telemetry.combatComboDamage} Total DMG
+                </span>
+              </div>
+            )}
+
+            <div className="mt-1.5 text-[10px] text-stone-400">
+              Q / E Slip &amp; Counter · WASD + LMB Angles
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Wasted / Downed Overlay */}
@@ -299,7 +393,11 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               </div>
               <div>
                 <span className="font-mono-tabular text-[#7ce07d]">Hold RMB + LMB</span>
-                <span className="text-stone-400"> · Boxing Guard & Punch (Ground)</span>
+                <span className="text-stone-400"> · Boxing Guard &amp; 14 Strikes</span>
+              </div>
+              <div>
+                <span className="font-mono-tabular text-[#7ce07d]">Q / E (Guard)</span>
+                <span className="text-stone-400"> · Slip Left / Right &amp; Counter</span>
               </div>
               <div>
                 <span className="font-mono-tabular text-[#7ce07d]">G</span>

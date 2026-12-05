@@ -388,6 +388,69 @@ export class PhysicsEngine {
         door.angle = 0;
         door.angularVel = 0;
       }
+
+      // Prevent swinging door from passing through living dummies and shove human dummies on fast swing
+      for (const dummy of this.world.dummies) {
+        if (dummy.health <= 0) continue;
+        if (dummy.baseY + dummy.height <= door.baseY || dummy.baseY >= door.baseY + door.height) {
+          continue;
+        }
+        const c = Math.cos(door.angle);
+        const s = Math.sin(door.angle);
+        const leafX = door.closedDirX * c + door.closedDirZ * s;
+        const leafZ = -door.closedDirX * s + door.closedDirZ * c;
+        const normX = leafZ;
+        const normZ = -leafX;
+
+        const relX = dummy.x - door.hingeX;
+        const relZ = dummy.z - door.hingeZ;
+        const r = THREE.MathUtils.clamp(relX * leafX + relZ * leafZ, 0, door.width);
+        const cx = door.hingeX + leafX * r;
+        const cz = door.hingeZ + leafZ * r;
+        const dx = dummy.x - cx;
+        const dz = dummy.z - cz;
+        const dist = Math.hypot(dx, dz);
+        const minDist = dummy.radius + door.thickness * 0.5;
+
+        if (dist < minDist) {
+          const sideSign = relX * normX + relZ * normZ >= 0 ? 1 : -1;
+          const nx = dist > 1e-5 ? dx / dist : normX * sideSign;
+          const nz = dist > 1e-5 ? dz / dist : normZ * sideSign;
+          const pen = minDist - dist;
+          const doorDirSign = normX * nx + normZ * nz;
+          const doorVelTowardDummy = door.angularVel * r * doorDirSign;
+
+          if (dummy.kind !== 'human') {
+            // Fixed training post: deflect door back cleanly
+            if (r > 0.14 && Math.abs(doorDirSign) > 0.2) {
+              const leverage = Math.max(0.28, r);
+              const backSign = doorDirSign >= 0 ? -1 : 1;
+              door.angle = THREE.MathUtils.clamp(
+                door.angle + (backSign * pen) / leverage,
+                door.minAngle,
+                door.maxAngle
+              );
+              if (doorVelTowardDummy > 0) {
+                door.angularVel *= -0.25;
+              }
+            }
+          } else if (doorVelTowardDummy > 0.75 && dummy.applyHitImpulse) {
+            const shove = THREE.MathUtils.clamp(doorVelTowardDummy * 1.15, 1.4, 5.2);
+            dummy.applyHitImpulse(nx * shove, nz * shove, shove, false, 0.2, undefined, 'CHEST');
+            door.angularVel *= 0.55;
+          } else if (doorVelTowardDummy > 0.05 && r > 0.16 && Math.abs(doorDirSign) > 0.25) {
+            const leverage = Math.max(0.32, r);
+            const backSign = doorDirSign >= 0 ? -1 : 1;
+            door.angle = THREE.MathUtils.clamp(
+              door.angle + (backSign * pen * 0.35) / leverage,
+              door.minAngle,
+              door.maxAngle
+            );
+            door.angularVel *= 0.72;
+          }
+        }
+      }
+
       door.pivot.rotation.y = door.angle;
     }
   }
