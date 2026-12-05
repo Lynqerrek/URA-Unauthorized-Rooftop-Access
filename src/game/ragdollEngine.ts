@@ -8,6 +8,7 @@ import {
   SurfaceType,
   SwingingDoor,
   WorldBoxCollider,
+  WorldSweeper,
 } from './types';
 import { HUMANOID_BONE_SPEC } from './locomotion/spec';
 
@@ -26,6 +27,7 @@ export interface ActiveRagdollOptions {
   syncRootToWorldZero?: boolean;
   baseGroundSampler?: BaseGroundHeightSampler;
   doors?: SwingingDoor[];
+  sweepers?: WorldSweeper[];
 }
 
 interface RigidSegment {
@@ -100,6 +102,7 @@ export class ActiveHumanoidRagdoll {
   public readonly baseGroundSampler?: BaseGroundHeightSampler;
   public readonly colliders: WorldBoxCollider[];
   public readonly doors: SwingingDoor[];
+  public readonly sweepers: WorldSweeper[];
 
   private readonly bodies: RigidSegment[] = [];
   private readonly nearbyColliders: WorldBoxCollider[] = [];
@@ -146,6 +149,10 @@ export class ActiveHumanoidRagdoll {
   private activeStandClock = 0;
   private balanceStepPhase = 0;
   private standStaggerTimer = 0;
+  private standBalanceDeficit = 0;
+  private standSpinAccum = 0;
+  private pinnedByPlayerTimer = 0;
+  private sweeperHitCooldown = 0;
 
   private readonly getUpStartPos: THREE.Vector3[] = [];
   private readonly getUpStartQuat: THREE.Quaternion[] = [];
@@ -233,6 +240,7 @@ export class ActiveHumanoidRagdoll {
     this.baseGroundSampler = options?.baseGroundSampler;
     this.colliders = colliders;
     this.doors = options?.doors ?? [];
+    this.sweepers = options?.sweepers ?? [];
     this.allowAutoGetUp = options?.autoGetUp ?? true;
 
     // Heavy human mass distribution (total ~78.2 kg) & realistic rotational inertias
@@ -326,6 +334,10 @@ export class ActiveHumanoidRagdoll {
     this.flailSeed = 0;
     this.balanceStepPhase = 0;
     this.standStaggerTimer = 0;
+    this.standBalanceDeficit = 0;
+    this.standSpinAccum = 0;
+    this.pinnedByPlayerTimer = 0;
+    this.sweeperHitCooldown = 0;
     this.currentYaw = this.spawnYaw;
     this.standAnchorX = this.spawnX;
     this.standAnchorZ = this.spawnZ;
@@ -782,6 +794,203 @@ export class ActiveHumanoidRagdoll {
     out.R_LEG.lerpVectors(this.bodies[SEG.R_THIGH].pos, this.bodies[SEG.R_SHIN].pos, 0.42);
   }
 
+  public isPinnedDown(): boolean {
+    return this.pinnedByPlayerTimer > 0;
+  }
+
+  public getComPosition(out: THREE.Vector3): THREE.Vector3 {
+    return out.copy(this._comPos);
+  }
+
+  public interruptGetUp(
+    impWorldX: number,
+    impWorldY: number,
+    impWorldZ: number,
+    strength = 2.0,
+    hitBodyPart?: HitBodyPart
+  ): boolean {
+    if (this.mode !== 'GET_UP') return false;
+    const len = Math.hypot(impWorldX, impWorldZ) || 1;
+    const dx = impWorldX / len;
+    const dz = impWorldZ / len;
+    const tipAxisX = dz;
+    const tipAxisZ = -dx;
+    const pwr = THREE.MathUtils.clamp(strength / 3.4, 0.5, 2.2);
+
+    this.mode = 'LIMP';
+    this.getUpTimer = 0;
+    this.getUpFinishedFlag = false;
+    this.limpTimer = 0;
+    this.limpSettleTimer = 0;
+    this.limpAirTime = 0;
+    this.postStunTimer = 0;
+    this.impactStunTimer = Math.max(this.impactStunTimer, 0.55);
+
+    this.bodies[SEG.PELVIS].vel.x += dx * 1.15 * pwr;
+    this.bodies[SEG.PELVIS].vel.z += dz * 1.15 * pwr;
+    this.bodies[SEG.PELVIS].vel.y = Math.min(this.bodies[SEG.PELVIS].vel.y, -0.85) + Math.min(0, impWorldY * 0.25);
+    this.bodies[SEG.CHEST].vel.x += dx * 2.1 * pwr;
+    this.bodies[SEG.CHEST].vel.z += dz * 2.1 * pwr;
+    this.bodies[SEG.CHEST].vel.y += Math.max(-0.4, impWorldY * 0.18);
+    this.bodies[SEG.HEAD].vel.x += dx * 2.4 * pwr;
+    this.bodies[SEG.HEAD].vel.z += dz * 2.4 * pwr;
+    this.bodies[SEG.CHEST].angVel.set(tipAxisX * 2.8 * pwr, 0, tipAxisZ * 2.8 * pwr);
+    this.bodies[SEG.HEAD].angVel.set(tipAxisX * 3.6 * pwr, 0, tipAxisZ * 3.6 * pwr);
+
+    if (hitBodyPart === 'L_LEG' || hitBodyPart === 'R_LEG') {
+      const thigh = hitBodyPart === 'L_LEG' ? SEG.L_THIGH : SEG.R_THIGH;
+      const shin = hitBodyPart === 'L_LEG' ? SEG.L_SHIN : SEG.R_SHIN;
+      this.bodies[thigh].vel.x += dx * 2.6 * pwr;
+      this.bodies[thigh].vel.z += dz * 2.6 * pwr;
+      this.bodies[shin].vel.x += dx * 3.2 * pwr;
+      this.bodies[shin].vel.z += dz * 3.2 * pwr;
+    } else {
+      this.bodies[SEG.L_THIGH].angVel.set(-tipAxisX * 1.9 * pwr, 0, -tipAxisZ * 1.9 * pwr);
+      this.bodies[SEG.R_THIGH].angVel.set(-tipAxisX * 1.7 * pwr, 0, -tipAxisZ * 1.7 * pwr);
+    }
+    return true;
+  }
+
+  public sampleBodySupportHeight(
+    x: number,
+    z: number,
+    supportRadius: number,
+    maxSupportY: number
+  ): number {
+    if (this.mode !== 'LIMP' && this.mode !== 'GET_UP') return -Infinity;
+    let maxH = -Infinity;
+    for (let i = 0; i < SEG_COUNT; i++) {
+      const b = this.bodies[i];
+      if (b.radius < 0.048) continue;
+      const topY = b.pos.y + b.radius * 0.88;
+      if (topY > maxSupportY) continue;
+      const dx = x - b.pos.x;
+      const dz = z - b.pos.z;
+      const r = b.radius + supportRadius + 0.05;
+      if (dx * dx + dz * dz <= r * r && topY > maxH) {
+        maxH = topY;
+      }
+    }
+    return maxH;
+  }
+
+  public resolveStandingPlayerPush(
+    pos: THREE.Vector3,
+    vel: THREE.Vector3,
+    playerRadius: number,
+    playerHeight: number,
+    dt: number
+  ): void {
+    if (this.mode === 'CALM' || this.mode === 'ACTIVE_STAND') return;
+
+    const pel = this.bodies[SEG.PELVIS];
+    const chest = this.bodies[SEG.CHEST];
+    const head = this.bodies[SEG.HEAD];
+    const minCoreY = Math.min(pel.pos.y, chest.pos.y, head.pos.y);
+    const maxCoreY = Math.max(pel.pos.y, chest.pos.y, head.pos.y);
+
+    // 1. Check if player is standing ON or directly OVER the NPC (pins NPC & blocks GET_UP)
+    let standingOver = false;
+    const coreIndices = [SEG.PELVIS, SEG.CHEST, SEG.HEAD, SEG.L_THIGH, SEG.R_THIGH];
+    for (let k = 0; k < coreIndices.length; k++) {
+      const b = this.bodies[coreIndices[k]];
+      const dx = pos.x - b.pos.x;
+      const dz = pos.z - b.pos.z;
+      const overRadius = playerRadius + b.radius + 0.16;
+      if (
+        dx * dx + dz * dz <= overRadius * overRadius &&
+        pos.y <= b.pos.y + b.radius + 0.45 &&
+        pos.y + playerHeight >= minCoreY - 0.12
+      ) {
+        standingOver = true;
+        break;
+      }
+    }
+
+    if (standingOver) {
+      this.pinnedByPlayerTimer = Math.max(this.pinnedByPlayerTimer, 0.25);
+      if (this.mode === 'GET_UP') {
+        const p = this.getUpTimer / Math.max(0.1, this.getUpDuration);
+        if (p < 0.94) {
+          this.interruptGetUp(vel.x * 0.4, -2.0, vel.z * 0.4, 2.2);
+        }
+      }
+      // Push down overlapped core segments into the ground under player's weight
+      for (let k = 0; k < coreIndices.length; k++) {
+        const b = this.bodies[coreIndices[k]];
+        const dx = b.pos.x - pos.x;
+        const dz = b.pos.z - pos.z;
+        const r = playerRadius + b.radius + 0.14;
+        if (dx * dx + dz * dz <= r * r && b.pos.y <= pos.y + 0.36) {
+          const floorY = this.sampleLocalGround(b.pos.x, b.pos.z, b.pos.y + 0.15, 0.08);
+          if (b.pos.y > floorY + b.radius + 0.025) {
+            b.vel.y = Math.min(b.vel.y, -1.2) - 10.5 * dt;
+            b.pos.y = Math.max(floorY + b.radius, b.pos.y - Math.min(0.03, 0.45 * dt));
+          } else {
+            b.vel.y = Math.min(b.vel.y, 0);
+          }
+          // Drag slightly if player walks/twists on top
+          b.vel.x += vel.x * Math.min(1, 3.2 * dt);
+          b.vel.z += vel.z * Math.min(1, 3.2 * dt);
+        }
+      }
+    }
+
+    // 2. Horizontal walking/sprinting push & collision across all 11 segments
+    const playerSpeed = Math.hypot(vel.x, vel.z);
+    for (let i = 0; i < SEG_COUNT; i++) {
+      const b = this.bodies[i];
+      if (b.pos.y + b.radius <= pos.y || b.pos.y - b.radius >= pos.y + playerHeight) {
+        continue;
+      }
+      const dx = b.pos.x - pos.x;
+      const dz = b.pos.z - pos.z;
+      const minD = playerRadius + b.radius + 0.03;
+      const dist = Math.hypot(dx, dz);
+      if (dist >= minD) continue;
+
+      const nx = dist > 1e-4 ? dx / dist : Math.sin(this.currentYaw);
+      const nz = dist > 1e-4 ? dz / dist : Math.cos(this.currentYaw);
+      const pen = minD - dist;
+      const isAtFootStepHeight = b.pos.y <= pos.y + 0.30;
+
+      if (isAtFootStepHeight) {
+        // Player feet either step on top of torso OR nudge/kick lying limbs forward
+        const footAboveCore = pos.y >= b.pos.y + b.radius * 0.45;
+        if (!footAboveCore && playerSpeed > 0.18) {
+          const pushScale = THREE.MathUtils.clamp(playerSpeed * 0.72, 0.55, 3.8);
+          b.pos.x += nx * pen * 0.65;
+          b.pos.z += nz * pen * 0.65;
+          b.vel.x += nx * pushScale * Math.min(1, dt * 16) + vel.x * Math.min(0.45, dt * 9);
+          b.vel.z += nz * pushScale * Math.min(1, dt * 16) + vel.z * Math.min(0.45, dt * 9);
+          b.vel.y += Math.min(0.45, playerSpeed * 0.08);
+          this.limpSettleTimer = 0;
+        }
+      } else {
+        // Mid/upper body obstacle (e.g. rising GET_UP body or airborne/against-wall ragdoll): true two-way push
+        b.pos.x += nx * pen * 0.78;
+        b.pos.z += nz * pen * 0.78;
+        pos.x -= nx * pen * 0.22;
+        pos.z -= nz * pen * 0.22;
+
+        const relInto = vel.x * nx + vel.z * nz - (b.vel.x * nx + b.vel.z * nz);
+        if (relInto > 0) {
+          const imp = relInto * 0.92;
+          b.vel.x += nx * imp + vel.x * 0.18;
+          b.vel.z += nz * imp + vel.z * 0.18;
+          vel.x -= nx * relInto * 0.28;
+          vel.z -= nz * relInto * 0.28;
+          this.limpSettleTimer = 0;
+
+          if (this.mode === 'GET_UP' && relInto > 2.8) {
+            this.interruptGetUp(nx * relInto * 1.4, -0.4, nz * relInto * 1.4, relInto * 1.15);
+          }
+        }
+      }
+    }
+    void maxCoreY;
+  }
+
   public applyHitImpulse(
     _impWorldX: number,
     _impWorldZ: number,
@@ -810,7 +1019,10 @@ export class ActiveHumanoidRagdoll {
     const dz = impWorldZ / len;
     const tipAxisX = dz;
     const tipAxisZ = -dx;
-    const pwr = THREE.MathUtils.clamp(strength / 3.7, 0.45, 2.5);
+    const pwr =
+      this.mode === 'ACTIVE_STAND'
+        ? THREE.MathUtils.clamp(strength / 5.4, 0.35, 1.48)
+        : THREE.MathUtils.clamp(strength / 3.7, 0.45, 2.5);
 
     const isBodyCross = strikeType === 'RIGHT_BODY_CROSS';
     const isShovelHook = strikeType === 'LEFT_SHOVEL_HOOK';
@@ -951,9 +1163,26 @@ export class ActiveHumanoidRagdoll {
         this.bodies[SEG.R_UPPER_ARM].angVel.set(-tipAxisX * 2.5 * pwr, 1.1, -tipAxisZ * 2.5 * pwr);
       }
 
-      const legSweepDrop = (part === 'L_LEG' || part === 'R_LEG') && strength >= 3.65;
-      const heavyHeadDrop = part === 'HEAD' && strength >= 4.25;
-      const slamDrop = strength >= 4.55;
+      const deficitAdd = !strikeType
+        ? Math.min(0.32, strength * 0.085)
+        : strikeType === 'JAB'
+        ? 0.24
+        : isLowLegKick || part === 'L_LEG' || part === 'R_LEG'
+        ? 0.56
+        : isFrontPushKick || strikeType === 'ROUNDHOUSE_KICK' || isOverhand
+        ? 0.52
+        : 0.38;
+      this.standBalanceDeficit = Math.min(1.5, this.standBalanceDeficit + deficitAdd);
+
+      const legSweepDrop =
+        (part === 'L_LEG' || part === 'R_LEG') &&
+        this.standBalanceDeficit >= 0.78 &&
+        strength >= 5.6;
+      const heavyHeadDrop =
+        part === 'HEAD' &&
+        this.standBalanceDeficit >= 0.86 &&
+        strength >= 6.0;
+      const slamDrop = this.standBalanceDeficit >= 0.98;
       if (legSweepDrop || heavyHeadDrop || slamDrop) {
         this.bodies[SEG.PELVIS].vel.y += legSweepDrop ? -0.45 : 0.2;
         this.bodies[SEG.L_THIGH].angVel.x += -tipAxisX * 2.2 * pwr;
@@ -965,6 +1194,8 @@ export class ActiveHumanoidRagdoll {
         this.bodies[SEG.R_SHIN].angVel.x += tipAxisX * 2.7 * pwr;
         this.bodies[SEG.R_SHIN].angVel.z += tipAxisZ * 2.7 * pwr;
         this.mode = 'LIMP';
+        this.standBalanceDeficit = 0;
+        this.standSpinAccum = 0;
         this.limpTimer = 0;
         this.limpSettleTimer = 0;
         this.limpAirTime = 0;
@@ -974,12 +1205,16 @@ export class ActiveHumanoidRagdoll {
         this.flailSeed = (Math.abs(this.currentYaw) * 3.7 + Math.abs(impWorldX - impWorldZ)) % (Math.PI * 2);
       }
     } else {
-      if (this.mode === 'GET_UP' && strength >= 2.2) {
+      if (this.mode === 'GET_UP' && (Boolean(strikeType) || strength >= 1.45)) {
         this.mode = 'LIMP';
         this.getUpTimer = 0;
+        this.getUpFinishedFlag = false;
+        this.limpTimer = 0;
+        this.limpAirTime = 0;
+        this.bodies[SEG.PELVIS].vel.y = Math.min(this.bodies[SEG.PELVIS].vel.y, -0.75);
       }
       this.limpSettleTimer = 0;
-      this.impactStunTimer = Math.max(this.impactStunTimer, 0.35);
+      this.impactStunTimer = Math.max(this.impactStunTimer, 0.52);
       this.postStunTimer = 0;
     }
   }
@@ -987,12 +1222,12 @@ export class ActiveHumanoidRagdoll {
   private cacheNearbyColliders(): void {
     const pel = this.bodies[SEG.PELVIS].pos;
     this.nearbyColliders.length = 0;
-    const minX = pel.x - 2.4;
-    const maxX = pel.x + 2.4;
-    const minY = pel.y - 3.2;
-    const maxY = pel.y + 3.0;
-    const minZ = pel.z - 2.4;
-    const maxZ = pel.z + 2.4;
+    const minX = pel.x - 3.0;
+    const maxX = pel.x + 3.0;
+    const minY = pel.y - 3.4;
+    const maxY = pel.y + 3.2;
+    const minZ = pel.z - 3.0;
+    const maxZ = pel.z + 3.2;
 
     for (let i = 0; i < this.colliders.length; i++) {
       const b = this.colliders[i];
@@ -1009,11 +1244,16 @@ export class ActiveHumanoidRagdoll {
     }
   }
 
-  private sampleLocalGround(x: number, z: number, refY: number, maxStepUp = 0.36): number {
+  private sampleLocalGround(x: number, z: number, refY: number, maxStepUp = 0.36, supportRadius = 0.04): number {
     let maxFloor = this.baseGroundSampler ? this.baseGroundSampler(x, z) : 0.02;
+    const rSq = supportRadius * supportRadius;
     for (let i = 0; i < this.nearbyColliders.length; i++) {
       const box = this.nearbyColliders[i];
-      if (x >= box.minX && x <= box.maxX && z >= box.minZ && z <= box.maxZ) {
+      const cx = THREE.MathUtils.clamp(x, box.minX, box.maxX);
+      const cz = THREE.MathUtils.clamp(z, box.minZ, box.maxZ);
+      const dx = x - cx;
+      const dz = z - cz;
+      if (dx * dx + dz * dz <= rSq) {
         if (box.maxY <= refY + maxStepUp && box.maxY > maxFloor) {
           maxFloor = box.maxY;
         }
@@ -1024,9 +1264,8 @@ export class ActiveHumanoidRagdoll {
 
   public resolveCylinderObstacle(cx: number, cz: number, cr: number, minY: number, maxY: number): void {
     if (this.mode === 'CALM') return;
-    const indices = [SEG.PELVIS, SEG.CHEST, SEG.HEAD];
-    for (let k = 0; k < indices.length; k++) {
-      const b = this.bodies[indices[k]];
+    for (let k = 0; k < SEG_COUNT; k++) {
+      const b = this.bodies[k];
       if (b.pos.y + b.radius < minY || b.pos.y - b.radius > maxY) continue;
       const dx = b.pos.x - cx;
       const dz = b.pos.z - cz;
@@ -1040,8 +1279,8 @@ export class ActiveHumanoidRagdoll {
         b.pos.z += nz * pen;
         const into = b.vel.x * nx + b.vel.z * nz;
         if (into < 0) {
-          b.vel.x -= 1.02 * into * nx;
-          b.vel.z -= 1.02 * into * nz;
+          b.vel.x -= 1.05 * into * nx;
+          b.vel.z -= 1.05 * into * nz;
         }
       }
     }
@@ -1053,12 +1292,26 @@ export class ActiveHumanoidRagdoll {
     const safeDt = Math.min(dt, 0.033);
     if (safeDt <= 1e-6) return;
 
+    if (this.pinnedByPlayerTimer > 0) {
+      this.pinnedByPlayerTimer = Math.max(0, this.pinnedByPlayerTimer - safeDt);
+    }
+    if (this.sweeperHitCooldown > 0) {
+      this.sweeperHitCooldown = Math.max(0, this.sweeperHitCooldown - safeDt);
+    }
+
     this.cacheNearbyColliders();
     this.computeCenterOfMass();
 
     const pel = this.bodies[SEG.PELVIS];
     const wasGroundedBeforeStep = this.anyGroundTouched;
-    const preFloorY = this.sampleLocalGround(pel.pos.x, pel.pos.z, pel.pos.y + 0.35, 0.35);
+    const preRefY = this.mode === 'ACTIVE_STAND' ? pel.pos.y - 0.82 : pel.pos.y + 0.25;
+    const preFloorY = this.sampleLocalGround(
+      pel.pos.x,
+      pel.pos.z,
+      preRefY,
+      0.36,
+      this.mode === 'ACTIVE_STAND' ? 0.14 : 0.04
+    );
     this.lastGroundCheckY = preFloorY;
 
     if (!this.anyGroundTouched || pel.pos.y - preFloorY > 0.45) {
@@ -1111,11 +1364,24 @@ export class ActiveHumanoidRagdoll {
         b.touchedGround = true;
       }
 
-      // Always solve world + door contacts through full recovery so standing up never clips into geometry
+      // Always solve world, door, & sweeper contacts through full recovery so standing up never clips into geometry
       this.solveAllWorldContacts();
+      this.applySweeperImpulses();
+
+      if (this.mode !== 'GET_UP') {
+        this.computeCenterOfMass();
+        this.syncBonesToRig();
+        return;
+      }
 
       this.computeCenterOfMass();
-      this.lastGroundCheckY = this.sampleLocalGround(pel.pos.x, pel.pos.z, pel.pos.y + 0.35, 0.35);
+      this.lastGroundCheckY = this.sampleLocalGround(
+        pel.pos.x,
+        pel.pos.z,
+        this.getUpFloorY + 0.35,
+        0.36,
+        0.12
+      );
       const pelClearance = pel.pos.y - this.lastGroundCheckY;
       let anyTouchedNow = false;
       for (let i = 0; i < SEG_COUNT; i++) {
@@ -1156,6 +1422,8 @@ export class ActiveHumanoidRagdoll {
           this.postStunTimer = 0;
           this.balanceStepPhase = 0;
           this.standStaggerTimer = 0;
+          this.standBalanceDeficit = 0;
+          this.standSpinAccum = 0;
           this.anyGroundTouched = true;
         } else {
           this.getUpFinishedFlag = true;
@@ -1177,8 +1445,16 @@ export class ActiveHumanoidRagdoll {
       this.commitVelocities(subDt);
     }
 
+    this.applySweeperImpulses();
     this.computeCenterOfMass();
-    this.lastGroundCheckY = this.sampleLocalGround(pel.pos.x, pel.pos.z, pel.pos.y + 0.35, 0.35);
+    const postRefY = this.mode === 'ACTIVE_STAND' ? pel.pos.y - 0.82 : pel.pos.y + 0.25;
+    this.lastGroundCheckY = this.sampleLocalGround(
+      pel.pos.x,
+      pel.pos.z,
+      postRefY,
+      0.36,
+      this.mode === 'ACTIVE_STAND' ? 0.14 : 0.04
+    );
     const pelClearance = pel.pos.y - this.lastGroundCheckY;
 
     let anyTouchedNow = false;
@@ -1195,9 +1471,27 @@ export class ActiveHumanoidRagdoll {
       if (this.standStaggerTimer > 0) {
         this.standStaggerTimer = Math.max(0, this.standStaggerTimer - safeDt);
       }
+      if (this.standBalanceDeficit > 0) {
+        const deficitDecay = this.standStaggerTimer > 0.15 ? 0.10 : 0.26;
+        this.standBalanceDeficit = Math.max(0, this.standBalanceDeficit - safeDt * deficitDecay);
+      }
       this.anyGroundTouched = anyTouchedNow;
       this._v1.set(0, 1, 0).applyQuaternion(this.bodies[SEG.CHEST].quat);
       const chestUpY = this._v1.y;
+
+      // Track excessive rotation / spin rate (like getting spun sideways IRL until feet tangle)
+      this._v2.set(0, 0, 1).applyQuaternion(pel.quat);
+      const pelHorizLen = Math.hypot(this._v2.x, this._v2.z) || 1;
+      const pelYawDot = (this._v2.x * Math.sin(this.currentYaw) + this._v2.z * Math.cos(this.currentYaw)) / pelHorizLen;
+      const spinRate = Math.max(Math.abs(pel.angVel.y), Math.abs(this.bodies[SEG.CHEST].angVel.y) * 0.85);
+      if (spinRate > 2.3 || pelYawDot < 0.78) {
+        const spinBuild = Math.max(0, spinRate - 2.2) * 0.26 + Math.max(0, 0.78 - pelYawDot) * 1.45;
+        this.standSpinAccum = Math.min(1.6, this.standSpinAccum + spinBuild * safeDt);
+        this.standBalanceDeficit = Math.min(1.5, this.standBalanceDeficit + spinBuild * 0.45 * safeDt);
+      } else {
+        this.standSpinAccum = Math.max(0, this.standSpinAccum - safeDt * 0.55);
+      }
+
       const horizSpd = Math.hypot(this._comVel.x, this._comVel.z);
       if (horizSpd > 0.16 || chestUpY < 0.96 || this.standStaggerTimer > 0) {
         this.balanceStepPhase += (3.4 + horizSpd * 5.2) * safeDt;
@@ -1224,13 +1518,20 @@ export class ActiveHumanoidRagdoll {
           0.32
         );
       }
+      const spunOut =
+        this.standSpinAccum >= 0.88 ||
+        pelYawDot < 0.38 ||
+        (spinRate > 5.8 && this.standBalanceDeficit > 0.45);
       if (
-        chestUpY < 0.62 ||
-        pelClearance < 0.55 ||
-        pelClearance > 1.42 ||
-        this._comVel.lengthSq() > 4.2 * 4.2
+        chestUpY < 0.54 ||
+        pelClearance < 0.50 ||
+        pelClearance > 1.45 ||
+        this._comVel.lengthSq() > 4.9 * 4.9 ||
+        spunOut
       ) {
         this.mode = 'LIMP';
+        this.standBalanceDeficit = 0;
+        this.standSpinAccum = 0;
         this.limpTimer = 0;
         this.limpSettleTimer = 0;
         this.limpAirTime = pelClearance > 1.25 ? 0.1 : 0;
@@ -1292,6 +1593,7 @@ export class ActiveHumanoidRagdoll {
 
       if (
         this.allowAutoGetUp &&
+        this.pinnedByPlayerTimer <= 0 &&
         anyTouchedNow &&
         this.anyGroundTouched &&
         pelClearance < 0.56 &&
@@ -1334,7 +1636,7 @@ export class ActiveHumanoidRagdoll {
     for (let pass = 0; pass < 2; pass++) {
       for (let i = 0; i < this.nearbyColliders.length; i++) {
         const box = this.nearbyColliders[i];
-        if (box.maxY <= floorY + 0.16 || box.minY >= floorY + 1.82) continue;
+        if (box.maxY <= floorY + 0.32 || box.minY >= floorY + 1.82) continue;
         const cx = THREE.MathUtils.clamp(rx, box.minX, box.maxX);
         const cz = THREE.MathUtils.clamp(rz, box.minZ, box.maxZ);
         const dx = rx - cx;
@@ -1403,7 +1705,7 @@ export class ActiveHumanoidRagdoll {
     this.getUpRollSide = this._v2.y >= 0 ? 1 : -1;
 
     this.currentYaw = this.extractSettledYaw(this.currentYaw, this.getUpSupine);
-    const rawFloorY = this.sampleLocalGround(pel.pos.x, pel.pos.z, pel.pos.y + 0.45, 0.35);
+    const rawFloorY = this.sampleLocalGround(pel.pos.x, pel.pos.z, pel.pos.y + 0.35, 0.35, 0.12);
     const [safeAnchorX, safeAnchorZ] = this.resolveHorizontalStandClearance(
       pel.pos.x,
       pel.pos.z,
@@ -1415,8 +1717,9 @@ export class ActiveHumanoidRagdoll {
     this.getUpFloorY = this.sampleLocalGround(
       this.getUpAnchorX,
       this.getUpAnchorZ,
-      pel.pos.y + 0.45,
-      0.35
+      pel.pos.y + 0.35,
+      0.35,
+      0.12
     );
 
     for (let i = 0; i < SEG_COUNT; i++) {
@@ -2070,7 +2373,7 @@ export class ActiveHumanoidRagdoll {
     if (this.mode === 'ACTIVE_STAND') {
       const pel = this.bodies[SEG.PELVIS];
       const chest = this.bodies[SEG.CHEST];
-      const floorY = this.sampleLocalGround(pel.pos.x, pel.pos.z, pel.pos.y + 0.45, 0.35);
+      const floorY = this.sampleLocalGround(pel.pos.x, pel.pos.z, pel.pos.y - 0.82, 0.36, 0.14);
       const breathe = Math.sin(this.activeStandClock * 2.3) * 0.014;
       const targetPelY = floorY + 0.94 + breathe * 0.4;
 
@@ -2100,8 +2403,8 @@ export class ActiveHumanoidRagdoll {
       this._euler.set(counterPitch, 0, counterRoll, 'XYZ');
       this._q2.setFromEuler(this._euler).premultiply(this._q1);
 
-      this.orientBodyToQuat(pel, this._q1, 54, 9.2, dt);
-      this.orientBodyToQuat(chest, this._q2, 64, 10.0, dt);
+      this.orientBodyToQuat(pel, this._q1, 48, 8.6, dt);
+      this.orientBodyToQuat(chest, this._q2, 62, 9.6, dt);
 
       const stepSin = Math.sin(this.balanceStepPhase) * balanceEffort;
       const stepDir = fwdDot >= -0.05 ? -1 : 1; // forward stumble reaches legs fwd (-X); back stumble steps back (+X)
@@ -2522,9 +2825,18 @@ export class ActiveHumanoidRagdoll {
     const wy = b.pos.y + this._rA.y;
     const wz = b.pos.z + this._rA.z;
 
-    // 1. Floor contact (tight step-up relative to previous/current probe Y prevents mid-air wall-top snapping!)
+    // 1. Floor contact (tight step-up prevents mid-air snapping; ACTIVE_STAND shins allow 0.30m stair climbs)
     const prevProbeY = b.prevPos.y + this._rA.y;
-    const floorY = this.sampleLocalGround(wx, wz, Math.max(wy, prevProbeY), 0.08);
+    const isStandFoot =
+      this.mode === 'ACTIVE_STAND' &&
+      (b === this.bodies[SEG.L_SHIN] || b === this.bodies[SEG.R_SHIN]);
+    const floorY = this.sampleLocalGround(
+      wx,
+      wz,
+      Math.max(wy, prevProbeY),
+      isStandFoot ? 0.30 : 0.08,
+      isStandFoot ? 0.08 : 0.03
+    );
     if (wy - rad < floorY) {
       const pen = floorY + rad - wy;
       b.touchedGround = true;
@@ -2544,6 +2856,7 @@ export class ActiveHumanoidRagdoll {
       const box = this.nearbyColliders[i];
       if (wy + rad <= box.minY || wy - rad >= box.maxY) continue;
       if (wy - rad >= box.maxY - 0.045) continue;
+      if (isStandFoot && box.maxY <= this.lastGroundCheckY + 0.32) continue;
 
       const cx = THREE.MathUtils.clamp(wx, box.minX, box.maxX);
       const cz = THREE.MathUtils.clamp(wz, box.minZ, box.maxZ);
@@ -2613,6 +2926,7 @@ export class ActiveHumanoidRagdoll {
         const pen = minDist - dist;
         const pushAlongNorm = -(nx * normX + nz * normZ);
         const leverage = Math.max(0.28, rProj);
+        const doorVelIntoBody = door.angularVel * rProj * (nx * normX + nz * normZ);
 
         let swung = false;
         if (rProj > 0.12 && Math.abs(pushAlongNorm) > 0.2) {
@@ -2631,6 +2945,14 @@ export class ActiveHumanoidRagdoll {
             } else {
               door.angularVel = Math.min(door.angularVel, targetAngVel);
             }
+          }
+        }
+
+        if (doorVelIntoBody > 1.8) {
+          b.vel.x += nx * doorVelIntoBody * 0.55;
+          b.vel.z += nz * doorVelIntoBody * 0.55;
+          if (this.mode === 'GET_UP' && doorVelIntoBody > 2.4) {
+            this.interruptGetUp(nx * doorVelIntoBody * 1.4, 0.2, nz * doorVelIntoBody * 1.4, doorVelIntoBody * 1.1);
           }
         }
 
@@ -2671,6 +2993,108 @@ export class ActiveHumanoidRagdoll {
     }
   }
 
+  private resolveSweeperGeometryContacts(): void {
+    if (this.sweepers.length === 0) return;
+    for (let sIdx = 0; sIdx < this.sweepers.length; sIdx++) {
+      const sw = this.sweepers[sIdx];
+      const armDirX = Math.cos(sw.angle);
+      const armDirZ = -Math.sin(sw.angle);
+      const armY = sw.baseY + sw.armHeight;
+
+      for (let i = 0; i < SEG_COUNT; i++) {
+        const b = this.bodies[i];
+        const segVert = b.radius + 0.04;
+        if (Math.abs(b.pos.y - armY) > sw.armRadius + segVert) continue;
+
+        const relX = b.pos.x - sw.x;
+        const relZ = b.pos.z - sw.z;
+        const proj = THREE.MathUtils.clamp(relX * armDirX + relZ * armDirZ, -0.70, sw.armLength);
+        const cx = sw.x + armDirX * proj;
+        const cz = sw.z + armDirZ * proj;
+        const barRad = proj < -0.25 ? 0.20 : proj < 0 ? 0.14 : sw.armRadius;
+        const dx = b.pos.x - cx;
+        const dy = b.pos.y - armY;
+        const dz = b.pos.z - cz;
+        const dist = Math.hypot(dx, dy, dz);
+        const minD = b.radius + barRad;
+        if (dist < minD) {
+          const tanSign = sw.angularSpeed >= 0 ? 1 : -1;
+          const tanX = -Math.sin(sw.angle) * tanSign * (proj >= 0 ? 1 : -1);
+          const tanZ = -Math.cos(sw.angle) * tanSign * (proj >= 0 ? 1 : -1);
+          const nx = dist > 1e-4 ? dx / dist : tanX;
+          const ny = dist > 1e-4 ? dy / dist : 0;
+          const nz = dist > 1e-4 ? dz / dist : tanZ;
+          const pen = minD - dist;
+          b.pos.x += nx * pen;
+          b.pos.y += ny * pen;
+          b.pos.z += nz * pen;
+        }
+      }
+    }
+  }
+
+  private applySweeperImpulses(): void {
+    if (this.sweepers.length === 0) return;
+    for (let sIdx = 0; sIdx < this.sweepers.length; sIdx++) {
+      const sw = this.sweepers[sIdx];
+      const armDirX = Math.cos(sw.angle);
+      const armDirZ = -Math.sin(sw.angle);
+      const armY = sw.baseY + sw.armHeight;
+      let hitCount = 0;
+      let avgVelX = 0;
+      let avgVelZ = 0;
+      let maxTipSpd = 0;
+
+      for (let i = 0; i < SEG_COUNT; i++) {
+        const b = this.bodies[i];
+        const barRad = sw.armRadius + 0.03;
+        if (Math.abs(b.pos.y - armY) > barRad + b.radius + 0.05) continue;
+        const relX = b.pos.x - sw.x;
+        const relZ = b.pos.z - sw.z;
+        const proj = THREE.MathUtils.clamp(relX * armDirX + relZ * armDirZ, -0.70, sw.armLength);
+        if (Math.abs(proj) < sw.postRadius * 0.7) continue;
+        const cx = sw.x + armDirX * proj;
+        const cz = sw.z + armDirZ * proj;
+        const dist = Math.hypot(b.pos.x - cx, b.pos.y - armY, b.pos.z - cz);
+        if (dist < b.radius + barRad) {
+          const dirSign = proj >= 0 ? 1 : -1;
+          const tanSign = (sw.angularSpeed >= 0 ? 1 : -1) * dirSign;
+          const tanX = -Math.sin(sw.angle) * tanSign;
+          const tanZ = -Math.cos(sw.angle) * tanSign;
+          const tipSpd = Math.abs(sw.angularSpeed * proj);
+          const intoArm = b.vel.x * tanX + b.vel.z * tanZ;
+          if (intoArm < tipSpd * 0.92) {
+            const kick = tipSpd * 1.05 - intoArm;
+            b.vel.x += tanX * kick * 0.65;
+            b.vel.z += tanZ * kick * 0.65;
+            b.vel.y += Math.min(1.4, tipSpd * 0.16);
+            b.angVel.x += tanZ * tipSpd * 1.1;
+            b.angVel.z -= tanX * tipSpd * 1.1;
+            hitCount++;
+            avgVelX += tanX * tipSpd;
+            avgVelZ += tanZ * tipSpd;
+            if (tipSpd > maxTipSpd) maxTipSpd = tipSpd;
+          }
+        }
+      }
+
+      if (hitCount > 0 && maxTipSpd > 1.2) {
+        this.limpSettleTimer = 0;
+        if (this.sweeperHitCooldown <= 0) {
+          this.sweeperHitCooldown = 0.35;
+          const ax = avgVelX / hitCount;
+          const az = avgVelZ / hitCount;
+          if (this.mode === 'GET_UP') {
+            this.interruptGetUp(ax, 0.55, az, Math.max(2.6, maxTipSpd));
+          } else if (this.mode === 'ACTIVE_STAND' && maxTipSpd >= 2.2) {
+            this.standBalanceDeficit = Math.min(1.5, this.standBalanceDeficit + 0.85);
+            this.applyStandingImpulse(ax, 0.4, az, maxTipSpd * 1.45, false, undefined, 'STOMACH');
+          }
+        }
+      }
+    }
+  }
+
   private solveAllWorldContacts(): void {
     // Pelvis (COM + hips)
     const pel = this.bodies[SEG.PELVIS];
@@ -2678,8 +3102,9 @@ export class ActiveHumanoidRagdoll {
     this.solveProbeWorldContact(pel, this._vecPelvisToLHip, 0.088, true);
     this.solveProbeWorldContact(pel, this._vecPelvisToRHip, 0.088, true);
 
-    // Chest (lower/upper/shoulders)
+    // Chest (center + lower/upper/shoulders)
     const ch = this.bodies[SEG.CHEST];
+    this.solveProbeWorldContact(ch, this._ptZero, 0.135, true);
     this.solveProbeWorldContact(ch, this._ptChestBot, 0.132, true);
     this.solveProbeWorldContact(ch, this._ptChestTop, 0.138, true);
     this.solveProbeWorldContact(ch, this._vecChestToLSh, 0.078, true);
@@ -2691,19 +3116,29 @@ export class ActiveHumanoidRagdoll {
     this.solveProbeWorldContact(hd, this._ptHeadCrown, 0.095, true);
     this.solveProbeWorldContact(hd, this._ptHeadChin, 0.078, true);
 
-    // Arms (elbows + hands)
+    // Arms (midpoints + elbows + hands)
+    this.solveProbeWorldContact(this.bodies[SEG.L_UPPER_ARM], this._ptZero, 0.052, true);
     this.solveProbeWorldContact(this.bodies[SEG.L_UPPER_ARM], this._vecUpperArmBot, 0.048, true);
+    this.solveProbeWorldContact(this.bodies[SEG.L_FORE_ARM], this._ptZero, 0.044, true);
     this.solveProbeWorldContact(this.bodies[SEG.L_FORE_ARM], this._ptHandEnd, 0.036, true);
+    this.solveProbeWorldContact(this.bodies[SEG.R_UPPER_ARM], this._ptZero, 0.052, true);
     this.solveProbeWorldContact(this.bodies[SEG.R_UPPER_ARM], this._vecUpperArmBot, 0.048, true);
+    this.solveProbeWorldContact(this.bodies[SEG.R_FORE_ARM], this._ptZero, 0.044, true);
     this.solveProbeWorldContact(this.bodies[SEG.R_FORE_ARM], this._ptHandEnd, 0.036, true);
 
-    // Legs (knees + ankles + toes)
+    // Legs (midpoints + knees + ankles + toes)
+    this.solveProbeWorldContact(this.bodies[SEG.L_THIGH], this._ptZero, 0.072, true);
     this.solveProbeWorldContact(this.bodies[SEG.L_THIGH], this._vecThighBot, 0.064, true);
+    this.solveProbeWorldContact(this.bodies[SEG.L_SHIN], this._ptZero, 0.058, true);
     this.solveProbeWorldContact(this.bodies[SEG.L_SHIN], this._ptFootAnkle, 0.068, true);
     this.solveProbeWorldContact(this.bodies[SEG.L_SHIN], this._ptFootToe, 0.044, true);
+    this.solveProbeWorldContact(this.bodies[SEG.R_THIGH], this._ptZero, 0.072, true);
     this.solveProbeWorldContact(this.bodies[SEG.R_THIGH], this._vecThighBot, 0.064, true);
+    this.solveProbeWorldContact(this.bodies[SEG.R_SHIN], this._ptZero, 0.058, true);
     this.solveProbeWorldContact(this.bodies[SEG.R_SHIN], this._ptFootAnkle, 0.068, true);
     this.solveProbeWorldContact(this.bodies[SEG.R_SHIN], this._ptFootToe, 0.044, true);
+
+    this.resolveSweeperGeometryContacts();
   }
 
   private solveXPBDConstraints(): void {
@@ -2893,6 +3328,101 @@ export class ActiveHumanoidRagdoll {
     const heightAlpha = THREE.MathUtils.clamp(1 - (pel.pos.y - shadowFloor - 0.85) * 0.45, 0.22, 0.62);
     (j.contactShadow.material as THREE.MeshBasicMaterial).opacity = heightAlpha;
   }
+
+  public static resolvePairCollisions(a: ActiveHumanoidRagdoll, b: ActiveHumanoidRagdoll): void {
+    if (a.mode === 'CALM' || b.mode === 'CALM') return;
+    const comAx = a._comPos.x;
+    const comAy = a._comPos.y;
+    const comAz = a._comPos.z;
+    const comBx = b._comPos.x;
+    const comBy = b._comPos.y;
+    const comBz = b._comPos.z;
+    const comDistSq = (comAx - comBx) ** 2 + (comAy - comBy) ** 2 + (comAz - comBz) ** 2;
+    if (comDistSq > 2.4 * 2.4) return;
+
+    let hadContact = false;
+    let maxImpact = 0;
+    let impDirX = 0;
+    let impDirY = 0;
+    let impDirZ = 0;
+    let hitTargetA = false;
+    let hitTargetB = false;
+
+    for (let i = 0; i < SEG_COUNT; i++) {
+      const segA = a.bodies[i];
+      for (let j = 0; j < SEG_COUNT; j++) {
+        const segB = b.bodies[j];
+        const minD = segA.radius + segB.radius;
+        const dx = segB.pos.x - segA.pos.x;
+        const dy = segB.pos.y - segA.pos.y;
+        const dz = segB.pos.z - segA.pos.z;
+        const dSq = dx * dx + dy * dy + dz * dz;
+        if (dSq >= minD * minD || dSq < 1e-9) continue;
+
+        const d = Math.sqrt(dSq);
+        const nx = dx / d;
+        const ny = dy / d;
+        const nz = dz / d;
+        const pen = minD - d;
+        hadContact = true;
+
+        const wSum = segA.invMass + segB.invMass;
+        const shareA = segA.invMass / wSum;
+        const shareB = segB.invMass / wSum;
+
+        // If one ragdoll is ACTIVE_STAND and other is LIMP/GET_UP, still exchange genuine position & impulse
+        segA.pos.x -= nx * pen * shareA;
+        segA.pos.y -= ny * pen * shareA;
+        segA.pos.z -= nz * pen * shareA;
+        segB.pos.x += nx * pen * shareB;
+        segB.pos.y += ny * pen * shareB;
+        segB.pos.z += nz * pen * shareB;
+
+        const relVx = segB.vel.x - segA.vel.x;
+        const relVy = segB.vel.y - segA.vel.y;
+        const relVz = segB.vel.z - segA.vel.z;
+        const vn = relVx * nx + relVy * ny + relVz * nz;
+        if (vn < 0) {
+          const restitution = 0.16;
+          const jImp = (-(1 + restitution) * vn) / wSum;
+          segA.vel.x -= nx * jImp * segA.invMass;
+          segA.vel.y -= ny * jImp * segA.invMass;
+          segA.vel.z -= nz * jImp * segA.invMass;
+          segB.vel.x += nx * jImp * segB.invMass;
+          segB.vel.y += ny * jImp * segB.invMass;
+          segB.vel.z += nz * jImp * segB.invMass;
+
+          const impactSpeed = -vn;
+          if (impactSpeed > maxImpact) {
+            maxImpact = impactSpeed;
+            impDirX = nx * impactSpeed;
+            impDirY = ny * impactSpeed;
+            impDirZ = nz * impactSpeed;
+            hitTargetA = true;
+            hitTargetB = true;
+          }
+          if (impactSpeed > 0.35) {
+            a.limpSettleTimer = 0;
+            b.limpSettleTimer = 0;
+          }
+        }
+      }
+    }
+
+    if (maxImpact > 2.4) {
+      if (hitTargetA && a.mode === 'GET_UP') {
+        a.interruptGetUp(-impDirX, -impDirY, -impDirZ, maxImpact);
+      }
+      if (hitTargetB && b.mode === 'GET_UP') {
+        b.interruptGetUp(impDirX, impDirY, impDirZ, maxImpact);
+      }
+    }
+
+    if (hadContact) {
+      a.syncBonesToRig();
+      b.syncBonesToRig();
+    }
+  }
 }
 
 export interface PlayerRagdollState {
@@ -2968,6 +3498,19 @@ export class RagdollEngine {
 
   public unregisterHumanoidRagdoll(ragdoll: ActiveHumanoidRagdoll): void {
     this.instances.delete(ragdoll);
+  }
+
+  public resolveAllInterRagdollCollisions(): void {
+    const list = Array.from(this.instances);
+    for (let i = 0; i < list.length; i++) {
+      const a = list[i];
+      if (a.mode === 'CALM') continue;
+      for (let j = i + 1; j < list.length; j++) {
+        const b = list[j];
+        if (b.mode === 'CALM') continue;
+        ActiveHumanoidRagdoll.resolvePairCollisions(a, b);
+      }
+    }
   }
 
   public resetPlayerState(playerRagdoll?: ActiveHumanoidRagdoll): void {
@@ -3048,7 +3591,13 @@ export class RagdollEngine {
     playerRagdoll.allowAutoGetUp = !wasted;
 
     for (const dummy of dummies) {
-      if (dummy.health <= 0) continue;
+      if (dummy.health <= 0 && !dummy.getActiveRagdoll?.()) continue;
+      // Non-ragdoll dummies (wooden post or procedural human dummy stance) collide as solid cylinders with all 11 ragdoll segments;
+      // active ragdoll dummies collide via true 11-segment rigid-body collisions in resolveAllInterRagdollCollisions().
+      const dummyRag = dummy.getActiveRagdoll?.();
+      if (dummyRag && dummyRag.mode !== 'CALM') {
+        continue;
+      }
       playerRagdoll.resolveCylinderObstacle(
         dummy.x,
         dummy.z,

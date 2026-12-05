@@ -179,6 +179,10 @@ export class CombatEngine {
   private readonly combatCamFwdTmp = new THREE.Vector3();
   private readonly combatCandDirTmp = new THREE.Vector3();
   private readonly combatFistWorldTmp = new THREE.Vector3();
+  private readonly combatKneeWorldTmp = new THREE.Vector3();
+  private readonly combatShinWorldTmp = new THREE.Vector3();
+  private readonly combatTipWorldTmp = new THREE.Vector3();
+  private readonly combatImpactPtTmp = new THREE.Vector3();
 
   constructor(physics: PhysicsEngine) {
     this.physics = physics;
@@ -384,6 +388,24 @@ export class CombatEngine {
             this.punchType === 'ROUNDHOUSE_KICK'
           ? 0.37
           : 0.33;
+      const isKickOrKnee =
+        this.punchType === 'FRONT_PUSH_KICK' ||
+        this.punchType === 'ROUNDHOUSE_KICK' ||
+        this.punchType === 'LOW_LEG_KICK' ||
+        this.punchType === 'CLINCH_KNEE';
+      if (!this.punchHitApplied && p < hitPeak && this.lockedTargetDummy) {
+        const toTargetYaw = Math.atan2(
+          this.lockedTargetDummy.x - ctx.pos.x,
+          this.lockedTargetDummy.z - ctx.pos.z
+        );
+        const trackYawDiff = shortestAngleDiff(ctx.currentRotation, toTargetYaw);
+        const trackRate = isKickOrKnee ? 11.5 : 5.5;
+        ctx.setRotation(
+          normalizeAngle(
+            ctx.currentRotation + trackYawDiff * Math.min(1, combatDt * trackRate)
+          )
+        );
+      }
       if (!this.punchHitApplied && p >= hitPeak) {
         this.evaluatePunchImpact(ctx);
       }
@@ -567,7 +589,9 @@ export class CombatEngine {
     const bestParts = createHitBodyPartPoints();
 
     for (const dummy of dummies) {
-      if (dummy.health <= 0) continue;
+      const dummyRag = dummy.getActiveRagdoll?.();
+      const isRagdollRecovering = dummyRag?.mode === 'GET_UP';
+      if (dummy.health <= 0 && !isRagdollRecovering) continue;
       if (dummy.baseY > ctx.pos.y + 2.0 || dummy.baseY + dummy.height < ctx.pos.y - 0.55) {
         continue;
       }
@@ -580,7 +604,8 @@ export class CombatEngine {
       this.sampleDummyBodyParts(dummy, this.combatPartsTmp);
 
       const playerDot = dist > 1e-4 ? (dx * fwdX + dz * fwdZ) / dist : 1;
-      const stickyDummyBonus = dummy === this.lockedTargetDummy ? 0.10 : 0;
+      const stickyDummyBonus =
+        dummy === this.lockedTargetDummy ? (this.punchTimer > 0 ? 0.28 : 0.10) : 0;
 
       // Evaluate all 7 body parts against camera cone while respecting player body facing
       for (const part of HIT_BODY_PARTS) {
@@ -589,7 +614,9 @@ export class CombatEngine {
         const camDot = this.combatCandDirTmp.dot(this.combatCamFwdTmp);
 
         const inCamCone = camDot >= 0.72;
-        const closeFallback = dist <= 1.35 && playerDot >= 0.48 && camDot >= 0.45;
+        const closeFallback =
+          (dist <= 1.35 && playerDot >= 0.48 && camDot >= 0.45) ||
+          ((isRagdollRecovering || pt.y < ctx.pos.y + 1.15) && dist <= 1.65 && playerDot >= 0.36 && camDot >= 0.34);
         if (!inCamCone && !closeFallback) continue;
 
         let partBias = 0;
@@ -666,8 +693,7 @@ export class CombatEngine {
         (this.punchType === 'LEFT_UPPERCUT' ||
           this.punchType === 'RIGHT_UPPERCUT' ||
           this.punchType === 'LEFT_OVERHAND' ||
-          this.punchType === 'RIGHT_OVERHAND' ||
-          this.punchType === 'ROUNDHOUSE_KICK') &&
+          this.punchType === 'RIGHT_OVERHAND') &&
         bestPart === 'CHEST'
       ) {
         this.lockedTargetWorld.copy(bestParts.HEAD);
@@ -1101,7 +1127,12 @@ export class CombatEngine {
         this.lockedTargetDummy.z - ctx.pos.z
       );
       const yawDiff = shortestAngleDiff(nextRotation, toTargetYaw);
-      nextRotation = normalizeAngle(nextRotation + yawDiff * 0.86);
+      const isKickOrKnee =
+        type === 'FRONT_PUSH_KICK' ||
+        type === 'ROUNDHOUSE_KICK' ||
+        type === 'LOW_LEG_KICK' ||
+        type === 'CLINCH_KNEE';
+      nextRotation = normalizeAngle(nextRotation + yawDiff * (isKickOrKnee ? 0.94 : 0.86));
     } else {
       const yawDiff = shortestAngleDiff(nextRotation, ctx.camYaw);
       nextRotation = normalizeAngle(nextRotation + yawDiff * 0.65);
@@ -1195,7 +1226,7 @@ export class CombatEngine {
     const leftX = Math.cos(ctx.currentRotation);
     const leftZ = -Math.sin(ctx.currentRotation);
     const muscleFactor = THREE.MathUtils.clamp(ctx.muscle / 100, 0, 1);
-    const punchHeightBottom = ctx.pos.y + 0.05;
+    const punchHeightBottom = ctx.pos.y - 0.15;
     const punchHeightTop = ctx.pos.y + (ctx.crouching ? 1.25 : 1.92);
 
     const isElbow = this.punchType === 'RIGHT_ELBOW' || this.punchType === 'LEFT_ELBOW';
@@ -1228,10 +1259,12 @@ export class CombatEngine {
     const strikeSide: 1 | -1 = isLeftSide ? 1 : -1;
 
     const strikeReachPad = isKick
-      ? 1.72
+      ? 1.82
       : isElbow
       ? 1.04
-      : isUppercut || isBodyHook || isClinchKnee
+      : isClinchKnee
+      ? 1.36
+      : isUppercut || isBodyHook
       ? 1.28
       : isHook
       ? 1.36
@@ -1255,9 +1288,17 @@ export class CombatEngine {
       : ctx.rightHandJoint;
     strikeJoint.updateWorldMatrix(true, false);
     strikeJoint.getWorldPosition(this.combatFistWorldTmp);
+    if (isKick) {
+      ctx.rightKneeJoint.updateWorldMatrix(true, false);
+      ctx.rightKneeJoint.getWorldPosition(this.combatKneeWorldTmp);
+      this.combatShinWorldTmp.lerpVectors(this.combatKneeWorldTmp, this.combatFistWorldTmp, 0.56);
+    }
 
     for (const dummy of this.physics.world.dummies) {
-      if (dummy.health <= 0) continue;
+      const dummyRag = dummy.getActiveRagdoll?.();
+      const isGettingUp = dummyRag?.mode === 'GET_UP';
+      const isActiveLimp = dummyRag?.mode === 'LIMP';
+      if (dummy.health <= 0 && !isGettingUp && !isActiveLimp) continue;
       if (punchHeightTop < dummy.baseY || punchHeightBottom > dummy.baseY + dummy.height) {
         continue;
       }
@@ -1271,14 +1312,29 @@ export class CombatEngine {
       const minDot = dummy === this.lockedTargetDummy ? 0.24 : 0.42;
       if (dot < minDot) continue;
 
+      if (isKick) {
+        const dirX = dist > 1e-4 ? dx / dist : fwdX;
+        const dirZ = dist > 1e-4 ? dz / dist : fwdZ;
+        const tipX = isRoundhouseKick ? fwdX * 0.55 + dirX * 0.45 : dirX;
+        const tipZ = isRoundhouseKick ? fwdZ * 0.55 + dirZ * 0.45 : dirZ;
+        const tipLen = Math.hypot(tipX, tipZ) || 1;
+        this.combatTipWorldTmp.set(
+          this.combatFistWorldTmp.x + (tipX / tipLen) * 0.16,
+          this.combatFistWorldTmp.y + (isFrontPushKick ? 0.02 : 0),
+          this.combatFistWorldTmp.z + (tipZ / tipLen) * 0.16
+        );
+      }
+
       // Resolve exact struck body part on this dummy from limb proximity + aim/posture bias
       this.sampleDummyBodyParts(dummy, this.combatPartsTmp);
       const isStandingDummy = dummy.height >= 1.0;
       const strikeReachPad3D = isKick
-        ? 0.30
+        ? 0.36
+        : isClinchKnee
+        ? 0.24
         : isElbow
         ? 0.14
-        : isHook || isUppercut || isClinchKnee
+        : isHook || isUppercut
         ? 0.18
         : 0.24;
       const getPartHitRadius = (part: HitBodyPart): number => {
@@ -1295,10 +1351,31 @@ export class CombatEngine {
 
       let hitBodyPart: HitBodyPart | null = null;
       let bestPartScore = Infinity;
+      this.combatImpactPtTmp.copy(this.combatFistWorldTmp);
       for (const part of HIT_BODY_PARTS) {
         const pt = this.combatPartsTmp[part];
-        const fistDist = this.combatFistWorldTmp.distanceTo(pt);
-        if (isStandingDummy && fistDist > getPartHitRadius(part)) {
+        const ankleDist = this.combatFistWorldTmp.distanceTo(pt);
+        let fistDist = ankleDist;
+        let samplePt = this.combatFistWorldTmp;
+        if (isKick) {
+          const tipDist = this.combatTipWorldTmp.distanceTo(pt);
+          const shinDist = this.combatShinWorldTmp.distanceTo(pt);
+          if (tipDist < fistDist) {
+            fistDist = tipDist;
+            samplePt = this.combatTipWorldTmp;
+          }
+          if (shinDist < fistDist) {
+            fistDist = shinDist;
+            samplePt = this.combatShinWorldTmp;
+          }
+        }
+        const horizDist = Math.hypot(samplePt.x - pt.x, samplePt.z - pt.z);
+        const vertDist = Math.abs(samplePt.y - pt.y);
+        const lowRecoveringHit =
+          (isGettingUp || isActiveLimp || pt.y < ctx.pos.y + 1.10) &&
+          horizDist <= getPartHitRadius(part) + 0.16 &&
+          vertDist <= 0.78;
+        if (isStandingDummy && fistDist > getPartHitRadius(part) && !lowRecoveringHit) {
           continue;
         }
         let score = fistDist;
@@ -1310,14 +1387,14 @@ export class CombatEngine {
           else if (part === 'HEAD') score += 0.26;
         }
         if (isLowLegKick) {
-          if (part === 'L_LEG' || part === 'R_LEG') score -= 0.26;
-          else score += 0.18;
+          if (part === 'L_LEG' || part === 'R_LEG') score -= 0.34;
+          else score += 0.22;
         } else if (isClinchKnee || isFrontPushKick) {
           if (part === 'STOMACH') score -= 0.18;
           else if (part === 'CHEST') score -= 0.10;
         } else if (isRoundhouseKick) {
           if (part === 'HEAD') score -= 0.10;
-          else if (part === 'CHEST' || part === 'STOMACH') score -= 0.05;
+          else if (part === 'CHEST' || part === 'STOMACH') score -= 0.06;
         } else if (isBodyHook || isBodyCross) {
           if (part === 'STOMACH') score -= 0.14;
           else if (part === 'CHEST') score -= 0.05;
@@ -1330,6 +1407,7 @@ export class CombatEngine {
         if (score < bestPartScore) {
           bestPartScore = score;
           hitBodyPart = part;
+          this.combatImpactPtTmp.copy(samplePt);
         }
       }
 
@@ -1455,9 +1533,9 @@ export class CombatEngine {
       }
 
       const targetPartPt = this.combatPartsTmp[hitBodyPart];
-      const contactX = THREE.MathUtils.lerp(this.combatFistWorldTmp.x, targetPartPt.x, 0.55);
-      const contactY = THREE.MathUtils.lerp(this.combatFistWorldTmp.y, targetPartPt.y, 0.55);
-      const contactZ = THREE.MathUtils.lerp(this.combatFistWorldTmp.z, targetPartPt.z, 0.55);
+      const contactX = THREE.MathUtils.lerp(this.combatImpactPtTmp.x, targetPartPt.x, 0.55);
+      const contactY = THREE.MathUtils.lerp(this.combatImpactPtTmp.y, targetPartPt.y, 0.55);
+      const contactZ = THREE.MathUtils.lerp(this.combatImpactPtTmp.z, targetPartPt.z, 0.55);
 
       ctx.onSpawnImpactFx(
         contactX,

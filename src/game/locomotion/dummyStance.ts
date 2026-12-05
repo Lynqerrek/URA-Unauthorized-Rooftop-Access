@@ -308,6 +308,14 @@ export class HumanDummyBoxingStance {
     this.baseY = baseY;
   }
 
+  public applyExternalPush(dx: number, dz: number, pushVelX = 0, pushVelZ = 0): void {
+    this.homeX = THREE.MathUtils.clamp(this.homeX + dx, -44, 44);
+    this.homeZ = THREE.MathUtils.clamp(this.homeZ + dz, -44, 44);
+    this.backStepVelX += pushVelX;
+    this.backStepVelZ += pushVelZ;
+    this.clampStaggerAgainstWorld();
+  }
+
   public setHomePosition(x: number, baseY: number, z: number, yaw: number, smoothGuardRaise = false): void {
     this.homeX = x;
     this.baseY = baseY;
@@ -360,7 +368,7 @@ export class HumanDummyBoxingStance {
       f.goalZ = wz;
       f.goalYaw = f.worldYaw;
       f.arcHeight = 0.08;
-      f.surfaceY = this.sampleGround(wx, wz, this.baseY + 0.55);
+      f.surfaceY = this.sampleGround(wx, wz, this.baseY);
       f.liftY = 0;
       f.pitch = 0;
     };
@@ -442,14 +450,14 @@ export class HumanDummyBoxingStance {
         this.balanceLoss > 0.56 ||
         (this.stumbleWeight > 0.68 && this.panicBalanceTimer > 0.35);
 
-      // Immediate trip only on violent sprint slams, heavy shoves while stumbling, or deep curb trips
+      // Immediate trip only on violent sprint slams, heavy shoves while stumbling, or deep curb trips (~1.7x rarer)
       let tripProb = 0;
       if (bump >= 4.15) {
-        tripProb = 0.55;
+        tripProb = 0.32;
       } else if (isHeavyShove) {
-        tripProb = alreadyOffBalance || curbUneven ? 0.32 : 0.08;
+        tripProb = alreadyOffBalance || curbUneven ? 0.19 : 0.045;
       } else if (curbUneven && alreadyOffBalance && tiltAbs > 0.38 && bump >= 1.85) {
-        tripProb = 0.18;
+        tripProb = 0.105;
       }
       if (tripProb > 0 && Math.random() < tripProb) {
         return true;
@@ -459,17 +467,17 @@ export class HumanDummyBoxingStance {
       const spinSign = Math.abs(hitAlongLeft) > 0.12 ? (hitAlongLeft > 0 ? 1 : -1) : this.balanceSpinDir;
       this.balanceSpinDir = (spinSign > 0 ? -1 : 1) as 1 | -1;
 
-      this.tiltFwdVel += hitAlongFwd * bump * 1.85;
-      this.tiltLeftVel += hitAlongLeft * bump * 1.85;
-      this.torsoPitchVel += hitAlongFwd * bump * 1.45;
-      this.torsoRollVel -= hitAlongLeft * bump * 1.35;
-      this.yawOffsetVel += hitAlongLeft * bump * 2.15 + spinSign * bump * 1.65;
-      this.torsoYawVel += hitAlongLeft * bump * 2.5 + spinSign * bump * 1.8;
-      this.headYawVel += hitAlongLeft * bump * 2.8 + spinSign * bump * 1.4;
+      this.tiltFwdVel += hitAlongFwd * bump * 1.65;
+      this.tiltLeftVel += hitAlongLeft * bump * 1.65;
+      this.torsoPitchVel += hitAlongFwd * bump * 1.35;
+      this.torsoRollVel -= hitAlongLeft * bump * 1.25;
+      this.yawOffsetVel += hitAlongLeft * bump * 2.45 + spinSign * bump * 1.95;
+      this.torsoYawVel += hitAlongLeft * bump * 2.7 + spinSign * bump * 2.0;
+      this.headYawVel += hitAlongLeft * bump * 2.9 + spinSign * bump * 1.5;
 
-      // GTA 5 lose-balance destabilization: gentle bumps trigger Foot IK stumbles & windmilling without constant collapses
-      const lossGain = bump * (alreadyOffBalance ? 0.16 : 0.12);
-      const maxBumpLoss = bump < 2.6 ? 0.78 : 1.25;
+      // GTA 5 lose-balance destabilization (1.7x less frequent collapse triggers)
+      const lossGain = bump * (alreadyOffBalance ? 0.095 : 0.07);
+      const maxBumpLoss = bump < 2.6 ? 0.62 : 1.16;
       this.balanceLoss = THREE.MathUtils.clamp(this.balanceLoss + lossGain, 0, Math.max(this.balanceLoss, maxBumpLoss));
 
       const pushDist = THREE.MathUtils.clamp(bump * 0.12, 0.09, 0.44);
@@ -551,26 +559,37 @@ export class HumanDummyBoxingStance {
     const comboMult = 1 + this.comboHeat * 0.36;
 
     // 1. Strong upper-body directional rock, reactive rotation, & grounded back-up step on every strike
+    const rockPower = THREE.MathUtils.clamp(strength / 4.5, 0.72, 1.42);
     const rockGain =
       (isJab
-        ? 4.8
+        ? 4.2
         : isFrontPushKick
-        ? 8.4
-        : isRoundhouseKick
-        ? 9.0
-        : isOverhand
-        ? 8.6
-        : isLowLegKick || isClinchKnee
         ? 6.4
+        : isRoundhouseKick
+        ? 6.8
+        : isOverhand
+        ? 6.5
+        : isLowLegKick || isClinchKnee
+        ? 5.2
         : isShovelHook
-        ? 7.4
+        ? 5.8
         : isHook || isUppercut || isBodyHook || isBodyCross
-        ? 7.2
-        : 6.6) *
-      power *
-      comboMult;
+        ? 5.6
+        : 5.2) *
+      rockPower *
+      (1 + this.comboHeat * 0.22);
     this.tiltFwdVel += hitAlongFwd * rockGain;
     this.tiltLeftVel += hitAlongLeft * rockGain;
+    // Prevent a single fresh strike from spiking rotational velocity into an instant one-hit topple
+    if (this.balanceLoss < 0.48) {
+      const tiltVelMag = Math.hypot(this.tiltFwdVel, this.tiltLeftVel);
+      const maxFreshVel = 5.4;
+      if (tiltVelMag > maxFreshVel) {
+        const s = maxFreshVel / tiltVelMag;
+        this.tiltFwdVel *= s;
+        this.tiltLeftVel *= s;
+      }
+    }
 
     // Persistent back-up step velocity (damped at 9.5/s -> ~0.16m on jabs, ~0.23m-0.48m on heavy punches/kicks)
     const backStepDist =
@@ -778,38 +797,39 @@ export class HumanDummyBoxingStance {
       this.hipDropVel -= 1.2 * jabScale * power;
     }
 
-    // Tuned GTA 5 balance deficit: punches stumble & step smoothly; kicks & heavy combos threaten real knockdowns
+    // GTA 5 balance deficit: single punches rock/stagger; 2-3 punches or heavy kicks break balance
     const balanceHitAdd =
       isLowLegKick || part === 'L_LEG' || part === 'R_LEG'
-        ? 0.42 * power
-        : isRoundhouseKick
-        ? 0.34 * power
-        : isFrontPushKick
+        ? 0.36 * power
+        : isRoundhouseKick || isFrontPushKick
         ? 0.32 * power
         : isClinchKnee
         ? 0.28 * power
         : isOverhand || isHook
-        ? 0.20 * power
+        ? 0.22 * power
         : isJab
-        ? 0.06 * power
-        : 0.14 * power;
-    this.balanceLoss = THREE.MathUtils.clamp(this.balanceLoss + balanceHitAdd, 0, 1.32);
-    if (this.balanceLoss > 0.48) {
-      this.panicBalanceTimer = Math.max(this.panicBalanceTimer, 0.38 + this.balanceLoss * 0.28);
+        ? 0.10 * power
+        : 0.18 * power;
+    this.balanceLoss = THREE.MathUtils.clamp(this.balanceLoss + balanceHitAdd, 0, 1.45);
+    if (this.balanceLoss > 0.45) {
+      this.panicBalanceTimer = Math.max(this.panicBalanceTimer, 0.36 + this.balanceLoss * 0.26);
     }
 
-    // Tripping occurs mainly on low leg sweeps, heavy kicks while off-balance, or stumbling over curbs
+    // Never drop on a single light/fresh hit, but combos, heavy kicks, and over-rotation reliably topple
     let punchTripProb = 0;
-    if (isLowLegKick || part === 'L_LEG' || part === 'R_LEG') {
-      punchTripProb = tiltAbs > 0.32 || this.balanceLoss > 0.72 ? 0.42 : 0.16;
-    } else if (isRoundhouseKick || isFrontPushKick) {
-      if (tiltAbs > 0.40 && this.balanceLoss > 0.78) {
-        punchTripProb = 0.26;
-      } else if (curbUneven && this.balanceLoss > 0.56) {
-        punchTripProb = 0.22;
+    const yawAbs = Math.abs(this.yawOffset);
+    if (this.balanceLoss > 0.46 || tiltAbs > 0.42 || yawAbs > 0.65) {
+      if (isLowLegKick || part === 'L_LEG' || part === 'R_LEG') {
+        punchTripProb = tiltAbs > 0.42 || this.balanceLoss > 0.72 || yawAbs > 0.65 ? 0.36 : 0.16;
+      } else if (isRoundhouseKick || isFrontPushKick) {
+        if (tiltAbs > 0.44 || this.balanceLoss > 0.76 || yawAbs > 0.65) {
+          punchTripProb = 0.28;
+        } else if (curbUneven && this.balanceLoss > 0.62) {
+          punchTripProb = 0.18;
+        }
+      } else if (!isJab && ((tiltAbs > 0.48 && this.balanceLoss > 0.80) || (curbUneven && this.balanceLoss > 0.68))) {
+        punchTripProb = isOverhand || isHook || isUppercut ? 0.18 : 0.10;
       }
-    } else if (!isJab && ((tiltAbs > 0.46 && this.balanceLoss > 0.88) || (curbUneven && this.balanceLoss > 0.65))) {
-      punchTripProb = isOverhand || isHook || isUppercut ? 0.18 : 0.10;
     }
     if (punchTripProb > 0 && Math.random() < punchTripProb) {
       return true;
@@ -865,13 +885,12 @@ export class HumanDummyBoxingStance {
       return [nextVal, clampedVel];
     };
 
-    // GTA 5 Euphoria-style lose-balance controller:
-    // While balanceLoss is high, upright spring weakens and lean drives COM drift so he must chase his balance with IK steps.
-    const lossBlend = THREE.MathUtils.clamp((this.balanceLoss - 0.24) / 0.72, 0, 1);
+    // GTA 5 Euphoria-style lose-balance controller (tuned 1.7x less likely to lose balance):
+    const lossBlend = THREE.MathUtils.clamp((this.balanceLoss - 0.35) / 0.72, 0, 1);
     if (lossBlend > 0.08) {
       this.balanceTimer += safeDt;
       // Inverted-pendulum gravity topple torque pulls lean outward before foot catch-steps arrest it
-      const toppleGain = 7.2 * lossBlend;
+      const toppleGain = 4.6 * lossBlend;
       this.tiltFwdVel += this.tiltFwd * toppleGain * safeDt;
       this.tiltLeftVel += this.tiltLeft * toppleGain * safeDt;
 
@@ -881,31 +900,53 @@ export class HumanDummyBoxingStance {
       const fwdZ = Math.cos(effYaw);
       const leftX = Math.cos(effYaw);
       const leftZ = -Math.sin(effYaw);
-      const leanDriveX = (fwdX * this.tiltFwd + leftX * this.tiltLeft) * (1.55 + lossBlend * 1.75);
-      const leanDriveZ = (fwdZ * this.tiltFwd + leftZ * this.tiltLeft) * (1.55 + lossBlend * 1.75);
-      this.backStepVelX += leanDriveX * safeDt * 5.2;
-      this.backStepVelZ += leanDriveZ * safeDt * 5.2;
+      const leanDriveX = (fwdX * this.tiltFwd + leftX * this.tiltLeft) * (1.4 + lossBlend * 1.55);
+      const leanDriveZ = (fwdZ * this.tiltFwd + leftZ * this.tiltLeft) * (1.4 + lossBlend * 1.55);
+      this.backStepVelX += leanDriveX * safeDt * 4.6;
+      this.backStepVelZ += leanDriveZ * safeDt * 4.6;
     } else {
       this.balanceTimer = 0;
     }
 
-    // Balance recovers steadily once feet catch underneath
+    // IRL excessive-rotation destabilization: over-twisting or fast spin tangles feet & throws COM outward
+    const yawAbsPre = Math.abs(this.yawOffset);
+    const yawRateAbsPre = Math.abs(this.yawOffsetVel);
+    const excessRot =
+      Math.max(0, yawAbsPre - 0.46) * 0.75 + Math.max(0, yawRateAbsPre - 3.0) * 0.15;
+    if (excessRot > 0) {
+      this.balanceLoss = Math.min(1.48, this.balanceLoss + excessRot * safeDt);
+      const spinSign = this.yawOffset >= 0 ? 1 : -1;
+      this.tiltLeftVel += spinSign * excessRot * 2.8 * safeDt;
+      this.tiltFwdVel -= Math.min(1.6, excessRot * 1.4) * safeDt;
+      if (yawAbsPre > 0.62) {
+        this.panicBalanceTimer = Math.max(this.panicBalanceTimer, 0.35);
+      }
+    }
+
+    // Balance recovers naturally once feet catch underneath (slower during active panic stumble)
     const bothFeetPlanted = !this.lFoot.stepping && !this.rFoot.stepping;
-    const recoveryRate = bothFeetPlanted ? 0.74 : 0.42;
+    const recoveryRate =
+      this.panicBalanceTimer > 0
+        ? bothFeetPlanted
+          ? 0.28
+          : 0.14
+        : bothFeetPlanted
+        ? 0.44
+        : 0.22;
     this.balanceLoss = Math.max(0, this.balanceLoss - safeDt * recoveryRate);
 
     // Upright spring stiffness drops during lose-balance so lean hangs realistically while stepping
-    const tiltK = THREE.MathUtils.lerp(25, 11.5, lossBlend);
-    const tiltC = THREE.MathUtils.lerp(4.7, 3.1, lossBlend);
+    const tiltK = THREE.MathUtils.lerp(24, 10.5, lossBlend);
+    const tiltC = THREE.MathUtils.lerp(4.6, 3.0, lossBlend);
     [this.tiltFwd, this.tiltFwdVel] = stepSpring(this.tiltFwd, this.tiltFwdVel, tiltK, tiltC, -1.05, 0.96);
     [this.tiltLeft, this.tiltLeftVel] = stepSpring(this.tiltLeft, this.tiltLeftVel, tiltK + 2.5, tiltC + 0.2, -0.96, 0.96);
     [this.yawOffset, this.yawOffsetVel] = stepSpring(
       this.yawOffset,
       this.yawOffsetVel,
-      THREE.MathUtils.lerp(22, 12, lossBlend),
-      THREE.MathUtils.lerp(5.4, 3.8, lossBlend),
-      -1.15,
-      1.15
+      THREE.MathUtils.lerp(20, 10.5, lossBlend),
+      THREE.MathUtils.lerp(5.1, 3.4, lossBlend),
+      -1.32,
+      1.32
     );
 
     // Persistent back-up / stumble step integration into world home position
@@ -982,17 +1023,22 @@ export class HumanDummyBoxingStance {
     this.stepFootBalanceStepping(safeDt, stagSpd);
     this.applyPose();
 
-    // Mid-stumble GTA 5 balance failure detection -> collapses seamlessly into Euphoria ragdoll
+    // Mid-stumble GTA 5 balance failure detection -> collapses into ragdoll from combos, kicks, or excessive rotation
     const tiltAbs = Math.hypot(this.tiltFwd, this.tiltLeft);
+    const yawAbs = Math.abs(this.yawOffset);
+    const yawRateAbs = Math.abs(this.yawOffsetVel);
     const curbDiff = Math.abs(this.lFoot.surfaceY - this.rFoot.surfaceY);
-    const overTipped = tiltAbs > 0.78 || (this.balanceLoss > 1.18 && tiltAbs > 0.56);
+    const overTipped = (this.balanceLoss > 0.42 && tiltAbs > 0.84) || (this.balanceLoss > 1.12 && tiltAbs > 0.62);
+    const spinOutTrip =
+      yawAbs > 1.06 ||
+      (yawAbs > 0.88 && (yawRateAbs > 2.2 || this.balanceLoss > 0.50 || stagSpd > 0.68));
     const curbTrip =
-      curbDiff > 0.07 &&
-      this.balanceLoss > 0.58 &&
+      curbDiff > 0.08 &&
+      this.balanceLoss > 0.72 &&
       (this.lFoot.stepping || this.rFoot.stepping) &&
-      stagSpd > 0.88;
-    const obstacleTrip = this.hitObstacleThisStep && this.balanceLoss > 0.68 && stagSpd > 1.05;
-    return overTipped || curbTrip || obstacleTrip;
+      stagSpd > 0.95;
+    const obstacleTrip = this.hitObstacleThisStep && this.balanceLoss > 0.80 && stagSpd > 1.15;
+    return overTipped || spinOutTrip || curbTrip || obstacleTrip;
   }
 
   private stepFootBalanceStepping(dt: number, stagSpd: number): void {
@@ -1047,7 +1093,7 @@ export class HumanDummyBoxingStance {
           f.pitch = 0;
         }
       }
-      const groundY = this.sampleGround(f.worldX, f.worldZ, this.baseY + 0.55);
+      const groundY = this.sampleGround(f.worldX, f.worldZ, this.baseY);
       f.surfaceY = THREE.MathUtils.damp(f.surfaceY, groundY, 22, dt);
     };
 
@@ -1070,7 +1116,7 @@ export class HumanDummyBoxingStance {
       const leadTime = THREE.MathUtils.lerp(0.06, 0.13, Math.min(1, urgency));
       const goalX = ideal.x + comVelX * leadTime;
       const goalZ = ideal.z + comVelZ * leadTime;
-      const goalSurf = this.sampleGround(goalX, goalZ, this.baseY + 0.55);
+      const goalSurf = this.sampleGround(goalX, goalZ, this.baseY);
       f.stepping = true;
       f.stepT = 0;
       f.stepDuration = THREE.MathUtils.lerp(0.22, 0.115, Math.min(1, urgency));
@@ -1112,10 +1158,10 @@ export class HumanDummyBoxingStance {
     let wx = this.homeX + this.staggerX;
     let wz = this.homeZ + this.staggerZ;
 
-    // 1. Box colliders
+    // 1. Box colliders (allow 0.32m step-up for 0.14m sidewalks and 0.28m stairs, block crates/walls above 0.32m)
     for (let i = 0; i < this.colliders.length; i++) {
       const box = this.colliders[i];
-      if (this.baseY + 1.82 <= box.minY || this.baseY + 0.15 >= box.maxY) continue;
+      if (this.baseY + 1.82 <= box.minY || this.baseY + 0.32 >= box.maxY) continue;
       const cx = THREE.MathUtils.clamp(wx, box.minX, box.maxX);
       const cz = THREE.MathUtils.clamp(wz, box.minZ, box.maxZ);
       const dx = wx - cx;
@@ -1509,11 +1555,11 @@ export class HumanDummyBoxingStance {
       const maxDropR = Math.sqrt(Math.max(0.04, comfortReach * comfortReach - dXZ_R * dXZ_R));
       const neededDropL = this._lAnkleTargetWorld.y + maxDropL - this._lHipWorld.y;
       const neededDropR = this._rAnkleTargetWorld.y + maxDropR - this._rHipWorld.y;
-      const curbPelvisDrop = Math.min(0, Math.min(this.lFoot.surfaceY, this.rFoot.surfaceY) - this.baseY) * 0.85;
+      const curbPelvisDrop = Math.min(0.16, Math.min(this.lFoot.surfaceY, this.rFoot.surfaceY) - this.baseY) * 0.85;
       const desiredIkDrop = THREE.MathUtils.clamp(
         Math.min(curbPelvisDrop, neededDropL, neededDropR),
         -0.34,
-        0.04
+        0.16
       );
       this.pelvisIkDrop = THREE.MathUtils.lerp(this.pelvisIkDrop, desiredIkDrop, 0.35);
       const activeDrop = Math.min(this.pelvisIkDrop, desiredIkDrop);

@@ -153,6 +153,8 @@ export interface SwingingDoor {
   maxAngle: number;
 }
 
+import type { ActiveHumanoidRagdoll } from './ragdollEngine';
+
 export interface FightingDummy {
   id: string;
   kind?: 'post' | 'human';
@@ -177,6 +179,8 @@ export interface FightingDummy {
   updateHealthBar: () => void;
   getCombatTargetPoints?: (outHead: THREE.Vector3, outChest: THREE.Vector3) => void;
   getCombatBodyPartPoints?: (out: HitBodyPartPoints) => void;
+  getActiveRagdoll?: () => ActiveHumanoidRagdoll | null;
+  applyExternalNudge?: (dx: number, dz: number, velX?: number, velZ?: number) => void;
   applyHitImpulse?: (
     impWorldX: number,
     impWorldZ: number,

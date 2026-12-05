@@ -438,6 +438,17 @@ export class MovementEngine {
         this.climbTimer <= 0
       ) {
         this.triggerManualRagdoll(playerRagdoll, playerRig);
+      } else if (
+        this.ragdollEngine.playerState.active &&
+        playerRagdoll.mode === 'GET_UP'
+      ) {
+        playerRagdoll.interruptGetUp(
+          Math.sin(this.currentRotation) * 1.6,
+          -0.6,
+          Math.cos(this.currentRotation) * 1.6,
+          2.6
+        );
+        this.ragdollEngine.playerState.onGround = false;
       }
     }
 
@@ -1369,6 +1380,7 @@ export class MovementEngine {
     this.combat.tickTimers(dt);
 
     this.physics.stepWorld(dt);
+    this.ragdollEngine.resolveAllInterRagdollCollisions();
 
     if (this.wasted) {
       this.wastedTimer += dt;
@@ -1434,6 +1446,23 @@ export class MovementEngine {
           },
         }
       );
+
+      if (ctx.playerRagdoll.mode === 'GET_UP') {
+        const swHit = this.physics.checkPlayerSweeperHit(this.pos, this.vel, 1.45);
+        if (swHit) {
+          ctx.playerRagdoll.interruptGetUp(
+            swHit.velX,
+            swHit.velY,
+            swHit.velZ,
+            Math.max(2.6, swHit.strength * 3.0)
+          );
+          this.ragdollEngine.playerState.onGround = false;
+          ctx.onSpawnImpactFx(swHit.contactX, swHit.contactY, swHit.contactZ, swHit.strength);
+          ctx.onCameraImpactVel(-(2.8 + swHit.strength * 1.4));
+        }
+      }
+
+      this.ragdollEngine.resolveAllInterRagdollCollisions();
 
       this.currentSurface = ragRef.surface;
       if (ragResult === 'RECOVERED') {

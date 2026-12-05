@@ -1001,6 +1001,7 @@ export function createSanAndreasWorld(
       syncRootToWorldZero: false,
       baseGroundSampler: (x: number, z: number) => (getBaseSurfaceAt(x, z) === 'asphalt' ? 0.022 : 0.0),
       doors,
+      sweepers,
     };
     const deathRagdoll = ragdollEngine
       ? ragdollEngine.createHumanoidRagdoll(
@@ -1025,6 +1026,7 @@ export function createSanAndreasWorld(
     let isDeadRagdoll = false;
     let isTrippedRagdoll = false;
     let koFloorTimer = 0;
+    let stanceVelY = 0;
     let lastDummyMode = deathRagdoll.mode;
     const _headTmp = new THREE.Vector3();
     const _chestTmp = new THREE.Vector3();
@@ -1047,6 +1049,7 @@ export function createSanAndreasWorld(
       isDeadRagdoll = true;
       isTrippedRagdoll = trippedWhileAlive && dummyObj.health > 0;
       koFloorTimer = 0;
+      stanceVelY = 0;
       deathRagdoll.allowAutoGetUp = false;
       dummyObj.height = 0.36;
       stance.getStumbleVelocity(_velTmp);
@@ -1089,6 +1092,12 @@ export function createSanAndreasWorld(
       tiltZ: 0,
       tiltVelX: 0,
       tiltVelZ: 0,
+      getActiveRagdoll: () => (isDeadRagdoll ? deathRagdoll : null),
+      applyExternalNudge: (dx, dz, velX = 0, velZ = 0) => {
+        if (!isDeadRagdoll) {
+          stance.applyExternalPush(dx, dz, velX, velZ);
+        }
+      },
       getCombatTargetPoints: (outHead, outChest) => {
         if (isDeadRagdoll) {
           deathRagdoll.getCombatTargetPoints(outHead, outChest);
@@ -1176,6 +1185,10 @@ export function createSanAndreasWorld(
         if (dummyObj.health <= 0) {
           if (isDeadRagdoll) {
             isTrippedRagdoll = false;
+            if (deathRagdoll.mode === 'GET_UP' || deathRagdoll.mode === 'LIMP') {
+              koFloorTimer = 0;
+              deathRagdoll.allowAutoGetUp = false;
+            }
             deathRagdoll.applyStandingImpulse(
               impWorldX,
               impWorldY,
@@ -1185,6 +1198,7 @@ export function createSanAndreasWorld(
               strikeType,
               hitBodyPart
             );
+            dummyObj.updateHealthBar();
             return;
           }
           triggerDummyRagdoll(
@@ -1200,6 +1214,10 @@ export function createSanAndreasWorld(
           return;
         }
         if (isDeadRagdoll) {
+          if (deathRagdoll.mode === 'GET_UP' || deathRagdoll.mode === 'LIMP') {
+            koFloorTimer = 0;
+            deathRagdoll.allowAutoGetUp = false;
+          }
           deathRagdoll.applyStandingImpulse(
             impWorldX,
             impWorldY,
@@ -1209,6 +1227,7 @@ export function createSanAndreasWorld(
             strikeType,
             hitBodyPart
           );
+          dummyObj.updateHealthBar();
           return;
         }
         const tripped = Boolean(
@@ -1258,6 +1277,7 @@ export function createSanAndreasWorld(
             isDeadRagdoll = false;
             isTrippedRagdoll = false;
             koFloorTimer = 0;
+            stanceVelY = 0;
             deathRagdoll.allowAutoGetUp = false;
             deathRagdoll.reset();
             deathRagdoll.restoreProceduralRigFrame();
@@ -1281,7 +1301,8 @@ export function createSanAndreasWorld(
           deathRagdoll.getCombatTargetPoints(_headTmp, _chestTmp);
           dummyObj.x = _pelTmp.x;
           dummyObj.z = _pelTmp.z;
-          dummyObj.height = deathRagdoll.mode === 'GET_UP' ? 1.45 : 0.36;
+          dummyObj.baseY = Math.max(0, deathRagdoll.getGroundBaseY());
+          dummyObj.height = deathRagdoll.mode === 'GET_UP' ? 1.45 : 0.45;
 
           const targetBadgeY = Math.max(_headTmp.y, _chestTmp.y, _pelTmp.y) + 0.56;
           hpSprite.position.x = THREE.MathUtils.damp(hpSprite.position.x, _chestTmp.x, 12, dt);
@@ -1292,8 +1313,34 @@ export function createSanAndreasWorld(
 
         const trippedMidStumble = stance.step(dt);
         stance.getWorldPosition(_posTmp);
-        const targetGroundY = sampleWorldGround(_posTmp.x, _posTmp.z, dummyObj.baseY + 0.55);
-        dummyObj.baseY = THREE.MathUtils.damp(dummyObj.baseY, targetGroundY, 16, dt);
+        const targetGroundY = sampleWorldGround(_posTmp.x, _posTmp.z, dummyObj.baseY);
+        const heightDiff = targetGroundY - dummyObj.baseY;
+        if (heightDiff >= -0.36) {
+          dummyObj.baseY = THREE.MathUtils.damp(dummyObj.baseY, targetGroundY, 18, dt);
+          stanceVelY = 0;
+        } else {
+          stanceVelY = Math.max(-28, stanceVelY - 20.0 * dt);
+          dummyObj.baseY += stanceVelY * dt;
+          if (dummyObj.baseY <= targetGroundY) {
+            const impactFallSpd = -stanceVelY;
+            dummyObj.baseY = targetGroundY;
+            stanceVelY = 0;
+            if (impactFallSpd > 3.6 && dummyObj.health > 0) {
+              stance.getStumbleVelocity(_velTmp);
+              triggerDummyRagdoll(
+                _velTmp.x,
+                -impactFallSpd * 0.4,
+                _velTmp.z,
+                THREE.MathUtils.clamp(impactFallSpd * 0.6, 2.0, 4.5),
+                false,
+                undefined,
+                'L_LEG',
+                true
+              );
+              return;
+            }
+          }
+        }
         stance.setBaseY(dummyObj.baseY);
         humanRig.joints.root.position.y = dummyObj.baseY;
         dummyObj.x = _posTmp.x;
@@ -1327,6 +1374,7 @@ export function createSanAndreasWorld(
         isDeadRagdoll = false;
         isTrippedRagdoll = false;
         koFloorTimer = 0;
+        stanceVelY = 0;
         deathRagdoll.allowAutoGetUp = false;
         deathRagdoll.reset();
         deathRagdoll.restoreProceduralRigFrame();
@@ -1394,6 +1442,7 @@ export function createSanAndreasWorld(
       returnToActiveStandAfterGetUp: true,
       baseGroundSampler: (x: number, z: number) => (getBaseSurfaceAt(x, z) === 'asphalt' ? 0.022 : 0.0),
       doors,
+      sweepers,
     };
     const standingRagdoll = ragdollEngine
       ? ragdollEngine.createHumanoidRagdoll(
@@ -1441,6 +1490,7 @@ export function createSanAndreasWorld(
       tiltZ: 0,
       tiltVelX: 0,
       tiltVelZ: 0,
+      getActiveRagdoll: () => standingRagdoll,
       getCombatTargetPoints: (outHead, outChest) => {
         standingRagdoll.getCombatTargetPoints(outHead, outChest);
       },
@@ -1511,7 +1561,7 @@ export function createSanAndreasWorld(
           strikeType,
           hitBodyPart
         );
-        if (prevMode === 'ACTIVE_STAND' && standingRagdoll.mode === 'LIMP') {
+        if ((prevMode === 'ACTIVE_STAND' || prevMode === 'GET_UP') && standingRagdoll.mode === 'LIMP') {
           knockdowns += 1;
         }
         lastMode = standingRagdoll.mode;
@@ -1528,7 +1578,7 @@ export function createSanAndreasWorld(
         const prevMode = standingRagdoll.mode;
         standingRagdoll.step(dt);
         if (standingRagdoll.mode !== prevMode) {
-          if (prevMode === 'ACTIVE_STAND' && standingRagdoll.mode === 'LIMP') {
+          if ((prevMode === 'ACTIVE_STAND' || prevMode === 'GET_UP') && standingRagdoll.mode === 'LIMP') {
             knockdowns += 1;
           }
           lastMode = standingRagdoll.mode;

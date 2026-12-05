@@ -228,6 +228,7 @@ export class SanAndreasController {
         syncRootToWorldZero: false,
         baseGroundSampler: (x, z) => this.physics.getBaseFloorY(x, z),
         doors: this.world.doors,
+        sweepers: this.world.sweepers,
       }
     );
 

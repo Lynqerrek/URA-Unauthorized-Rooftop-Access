@@ -2952,54 +2952,70 @@ export function updatePlayerAnimation(
         blendLambda = Math.max(blendLambda, 40);
       } else if (punchType === 'FRONT_PUSH_KICK') {
         const { load, drive } = strikeCurve(activeStrikeP, 0.14, 0.34, 0.46, 0.92);
-        const kickW = Math.max(load * 0.55, drive);
-        guardPelvisYaw = THREE.MathUtils.lerp(guardPelvisYaw, 0.24, kickW);
-        guardChestYaw = THREE.MathUtils.lerp(guardChestYaw, -0.20, drive);
-        guardChestRoll = THREE.MathUtils.lerp(guardChestRoll, 0.08, drive);
-        guardSpinePitch -= 0.14 * drive;
-        guardChestPitch -= 0.06 * drive;
-        guardHeadPitch += 0.10 * drive;
-        if (!isCrouchCombat) TARGET.pelvisY -= 0.022 * kickW;
-        standLFootYaw = THREE.MathUtils.lerp(standLFootYaw, 0.28, kickW);
-        blendLambda = Math.max(blendLambda, 36);
+        const kickW = Math.max(load * 0.65, drive);
+        guardPelvisYaw = THREE.MathUtils.lerp(guardPelvisYaw, 0.22, kickW);
+        guardChestYaw = THREE.MathUtils.lerp(guardChestYaw, -0.22, drive);
+        guardChestRoll = THREE.MathUtils.lerp(guardChestRoll, 0.09, drive);
+        guardSpinePitch -= 0.22 * drive;
+        guardChestPitch -= 0.10 * drive;
+        guardHeadPitch += 0.14 * drive;
+        if (!isCrouchCombat) {
+          TARGET.pelvisY -= 0.018 * kickW;
+          lStepX = -0.02 * kickW;
+          lStepZ = -0.04 * kickW;
+        }
+        standLFootYaw = THREE.MathUtils.lerp(standLFootYaw, 0.26, kickW);
+        blendLambda = Math.max(blendLambda, 38);
       } else if (punchType === 'ROUNDHOUSE_KICK') {
         const { load, drive } = strikeCurve(activeStrikeP, 0.16, 0.37, 0.48, 0.94);
-        const kickW = Math.max(load * 0.55, drive);
-        guardPelvisYaw = THREE.MathUtils.lerp(guardPelvisYaw, 1.02, kickW);
-        guardChestYaw = THREE.MathUtils.lerp(guardChestYaw, 0.34, drive);
-        guardChestRoll = THREE.MathUtils.lerp(guardChestRoll, 0.26, drive);
-        guardSpinePitch -= 0.10 * drive;
-        guardHeadYaw = THREE.MathUtils.lerp(guardHeadYaw, -0.46, drive);
-        guardHeadPitch += 0.08 * drive;
-        if (!isCrouchCombat) TARGET.pelvisY -= 0.020 * kickW;
-        standLFootYaw = THREE.MathUtils.lerp(standLFootYaw, 0.94, kickW);
-        blendLambda = Math.max(blendLambda, 36);
+        const kickW = Math.max(load * 0.65, drive);
+        guardPelvisYaw = THREE.MathUtils.lerp(guardPelvisYaw, 1.08, kickW);
+        guardChestYaw = THREE.MathUtils.lerp(guardChestYaw, 0.36, drive);
+        guardChestRoll = THREE.MathUtils.lerp(guardChestRoll, 0.30, drive);
+        guardSpinePitch -= 0.14 * drive;
+        guardChestPitch -= 0.06 * drive;
+        guardHeadYaw = THREE.MathUtils.lerp(guardHeadYaw, -0.48, drive);
+        guardHeadPitch += 0.10 * drive;
+        if (!isCrouchCombat) {
+          TARGET.pelvisY -= 0.020 * kickW;
+          lStepX = 0.0;
+          lStepZ = -0.03 * kickW;
+        }
+        standLFootYaw = THREE.MathUtils.lerp(standLFootYaw, 1.04, kickW);
+        blendLambda = Math.max(blendLambda, 38);
       } else if (punchType === 'LOW_LEG_KICK') {
         const { load, drive } = strikeCurve(activeStrikeP, 0.12, 0.33, 0.44, 0.90);
-        const kickW = Math.max(load * 0.55, drive);
-        guardPelvisYaw = THREE.MathUtils.lerp(guardPelvisYaw, 0.84, kickW);
-        guardChestYaw = THREE.MathUtils.lerp(guardChestYaw, 0.26, drive);
-        guardChestRoll = THREE.MathUtils.lerp(guardChestRoll, 0.18, drive);
-        guardSpinePitch += 0.04 * drive;
-        guardHeadYaw = THREE.MathUtils.lerp(guardHeadYaw, -0.36, drive);
-        if (!isCrouchCombat) TARGET.pelvisY -= 0.036 * kickW;
-        standLFootYaw = THREE.MathUtils.lerp(standLFootYaw, 0.72, kickW);
-        blendLambda = Math.max(blendLambda, 38);
+        const kickW = Math.max(load * 0.65, drive);
+        guardPelvisYaw = THREE.MathUtils.lerp(guardPelvisYaw, 0.90, kickW);
+        guardChestYaw = THREE.MathUtils.lerp(guardChestYaw, 0.28, drive);
+        guardChestRoll = THREE.MathUtils.lerp(guardChestRoll, 0.22, drive);
+        guardSpinePitch += 0.03 * drive;
+        guardHeadYaw = THREE.MathUtils.lerp(guardHeadYaw, -0.38, drive);
+        guardHeadPitch += 0.06 * drive;
+        if (!isCrouchCombat) {
+          TARGET.pelvisY -= 0.042 * kickW;
+          lStepX = 0.0;
+          lStepZ = -0.02 * kickW;
+        }
+        standLFootYaw = THREE.MathUtils.lerp(standLFootYaw, 0.82, kickW);
+        blendLambda = Math.max(blendLambda, 40);
       } else {
         // CLINCH_KNEE
         const { load, drive } = strikeCurve(activeStrikeP, 0.11, 0.30, 0.42, 0.90);
-        const kneeW = Math.max(load * 0.45, drive);
-        guardPelvisYaw = THREE.MathUtils.lerp(guardPelvisYaw, 0.22, kneeW);
-        guardChestYaw = THREE.MathUtils.lerp(guardChestYaw, -0.10, kneeW);
-        guardChestRoll = THREE.MathUtils.lerp(guardChestRoll, 0.06, drive);
-        guardSpinePitch -= 0.15 * drive - 0.06 * load;
-        guardChestPitch -= 0.05 * drive;
-        guardHeadPitch += 0.12 * drive;
+        const kneeW = Math.max(load * 0.55, drive);
+        guardPelvisYaw = THREE.MathUtils.lerp(guardPelvisYaw, 0.26, kneeW);
+        guardChestYaw = THREE.MathUtils.lerp(guardChestYaw, -0.12, kneeW);
+        guardChestRoll = THREE.MathUtils.lerp(guardChestRoll, 0.07, drive);
+        guardSpinePitch -= 0.18 * drive - 0.07 * load;
+        guardChestPitch -= 0.06 * drive;
+        guardHeadPitch += 0.14 * drive;
         if (!isCrouchCombat) {
-          TARGET.pelvisY += -0.014 * load + 0.024 * drive;
+          TARGET.pelvisY += -0.016 * load + 0.030 * drive;
+          lStepX = 0.0;
+          lStepZ = -0.02 * kneeW;
         }
-        standLFootPitch = THREE.MathUtils.lerp(standLFootPitch, 0.20, drive);
-        blendLambda = Math.max(blendLambda, 40);
+        standLFootPitch = THREE.MathUtils.lerp(standLFootPitch, 0.24, drive);
+        blendLambda = Math.max(blendLambda, 42);
       }
     }
 
@@ -4209,15 +4225,15 @@ export function updatePlayerAnimation(
         if (isFrontPushKick) {
           const { load, drive } = strikeCurve(activeStrikeP, 0.14, 0.34, 0.46, 0.92);
           const w = Math.max(load, drive);
-          const chX = _rHipWorld.x + aimX * 0.24 - kickLeftX * 0.04;
-          const chY = Math.max(playerWorldY + 0.56, _rHipWorld.y - 0.34);
-          const chZ = _rHipWorld.z + aimZ * 0.24 - kickLeftZ * 0.04;
+          const chX = _rHipWorld.x + aimX * 0.15 - kickLeftX * 0.03;
+          const chY = Math.max(playerWorldY + 0.64, _rHipWorld.y - 0.14);
+          const chZ = _rHipWorld.z + aimZ * 0.15 - kickLeftZ * 0.03;
 
-          const extDist = THREE.MathUtils.clamp(targetHorizDist, 0.46, 0.77);
+          const extDist = THREE.MathUtils.clamp(targetHorizDist, 0.48, 0.81);
           const extY = THREE.MathUtils.clamp(
-            combatTargetWorld ? combatTargetWorld.y : playerWorldY + 1.02,
-            playerWorldY + 0.76,
-            playerWorldY + 1.24
+            combatTargetWorld ? combatTargetWorld.y : playerWorldY + 1.04,
+            playerWorldY + 0.66,
+            playerWorldY + 1.34
           );
           const exX = _rHipWorld.x + aimX * extDist;
           const exZ = _rHipWorld.z + aimZ * extDist;
@@ -4230,106 +4246,118 @@ export function updatePlayerAnimation(
             THREE.MathUtils.lerp(_rTargetWorld.y, kY, w),
             THREE.MathUtils.lerp(_rTargetWorld.z, kZ, w)
           );
-          rPitchFinal = THREE.MathUtils.lerp(rPitchFinal, -0.45, drive);
+          rPitchFinal = THREE.MathUtils.lerp(rPitchFinal, -0.52 * drive + 0.26 * load, w);
           rYawFinal = THREE.MathUtils.lerp(rYawFinal, 0.04, w);
-          rBlendFinal = THREE.MathUtils.lerp(rBlendFinal, 0.98, w);
-          rLevelFinal = THREE.MathUtils.lerp(rLevelFinal, 0.92, w);
-          _kickPoleWorld.set(aimX * 0.38 - kickLeftX * 0.10, 0.92, aimZ * 0.38 - kickLeftZ * 0.10);
+          rBlendFinal = THREE.MathUtils.lerp(rBlendFinal, 0.99, w);
+          rLevelFinal = THREE.MathUtils.lerp(rLevelFinal, 0.94, w);
+          _kickPoleWorld.set(aimX * 0.45 - kickLeftX * 0.06, 0.96, aimZ * 0.45 - kickLeftZ * 0.06);
         } else if (isRoundhouseKick) {
           const { load, drive } = strikeCurve(activeStrikeP, 0.16, 0.37, 0.48, 0.94);
           const w = Math.max(load, drive);
-          const chX = _rHipWorld.x + aimX * 0.26 - kickLeftX * 0.34;
-          const chY = Math.max(playerWorldY + 0.68, _rHipWorld.y - 0.18);
-          const chZ = _rHipWorld.z + aimZ * 0.26 - kickLeftZ * 0.34;
+          const chAng = -1.14;
+          const chRad = 0.34;
+          const chY = Math.max(playerWorldY + 0.76, _rHipWorld.y - 0.12);
 
-          const sweepT = THREE.MathUtils.smoothstep(
-            THREE.MathUtils.clamp((activeStrikeP - 0.14) / 0.24, 0, 1),
+          const sweepIn = THREE.MathUtils.smoothstep(
+            THREE.MathUtils.clamp((activeStrikeP - 0.14) / 0.23, 0, 1),
             0,
             1
           );
-          const latSwing = THREE.MathUtils.lerp(-0.56, 0.12, sweepT);
-          const extDist = THREE.MathUtils.clamp(targetHorizDist, 0.48, 0.76);
-          const extY = THREE.MathUtils.clamp(
-            combatTargetWorld ? combatTargetWorld.y : playerWorldY + 1.24,
-            playerWorldY + 0.92,
-            playerWorldY + 1.42
+          const retractOut = THREE.MathUtils.smoothstep(activeStrikeP, 0.48, 0.92);
+          const arcAng = THREE.MathUtils.lerp(
+            THREE.MathUtils.lerp(chAng, 0.0, sweepIn),
+            -0.68,
+            retractOut
           );
-          const exX = _rHipWorld.x + aimX * extDist + kickLeftX * latSwing;
-          const exZ = _rHipWorld.z + aimZ * extDist + kickLeftZ * latSwing;
+          const extDist = THREE.MathUtils.clamp(targetHorizDist, 0.48, 0.81);
+          const extY = THREE.MathUtils.clamp(
+            combatTargetWorld ? combatTargetWorld.y : playerWorldY + 1.28,
+            playerWorldY + 0.92,
+            playerWorldY + 1.56
+          );
+          const curRad = THREE.MathUtils.lerp(chRad, extDist, drive);
+          const dirX = aimX * Math.cos(arcAng) + kickLeftX * Math.sin(arcAng);
+          const dirZ = aimZ * Math.cos(arcAng) + kickLeftZ * Math.sin(arcAng);
 
-          const kX = THREE.MathUtils.lerp(chX, exX, drive);
+          const kX = _rHipWorld.x + dirX * curRad;
           const kY = THREE.MathUtils.lerp(chY, extY, drive);
-          const kZ = THREE.MathUtils.lerp(chZ, exZ, drive);
+          const kZ = _rHipWorld.z + dirZ * curRad;
           _rTargetWorld.set(
             THREE.MathUtils.lerp(_rTargetWorld.x, kX, w),
             THREE.MathUtils.lerp(_rTargetWorld.y, kY, w),
             THREE.MathUtils.lerp(_rTargetWorld.z, kZ, w)
           );
-          rPitchFinal = THREE.MathUtils.lerp(rPitchFinal, 0.56, drive);
-          rYawFinal = THREE.MathUtils.lerp(rYawFinal, 0.52, w);
-          rBlendFinal = THREE.MathUtils.lerp(rBlendFinal, 0.98, w);
-          rLevelFinal = THREE.MathUtils.lerp(rLevelFinal, 0.88, w);
+          rPitchFinal = THREE.MathUtils.lerp(rPitchFinal, 0.68, drive);
+          rYawFinal = THREE.MathUtils.lerp(rYawFinal, 0.58, w);
+          rBlendFinal = THREE.MathUtils.lerp(rBlendFinal, 0.99, w);
+          rLevelFinal = THREE.MathUtils.lerp(rLevelFinal, 0.90, w);
           _kickPoleWorld.set(
-            -kickLeftX * 0.68 + aimX * 0.22,
-            0.74,
-            -kickLeftZ * 0.68 + aimZ * 0.22
+            -kickLeftX * 0.76 + aimX * 0.24,
+            0.84,
+            -kickLeftZ * 0.76 + aimZ * 0.24
           );
         } else if (isLowLegKick) {
           const { load, drive } = strikeCurve(activeStrikeP, 0.12, 0.33, 0.44, 0.90);
           const w = Math.max(load, drive);
-          const chX = _rHipWorld.x + aimX * 0.22 - kickLeftX * 0.28;
-          const chY = playerWorldY + 0.38;
-          const chZ = _rHipWorld.z + aimZ * 0.22 - kickLeftZ * 0.28;
+          const chAng = -0.98;
+          const chRad = 0.32;
+          const chY = playerWorldY + 0.46;
 
-          const sweepT = THREE.MathUtils.smoothstep(
-            THREE.MathUtils.clamp((activeStrikeP - 0.10) / 0.24, 0, 1),
+          const sweepIn = THREE.MathUtils.smoothstep(
+            THREE.MathUtils.clamp((activeStrikeP - 0.10) / 0.23, 0, 1),
             0,
             1
           );
-          const latSwing = THREE.MathUtils.lerp(-0.48, 0.14, sweepT);
-          const extDist = THREE.MathUtils.clamp(targetHorizDist, 0.46, 0.74);
-          const extY = THREE.MathUtils.clamp(
-            combatTargetWorld ? combatTargetWorld.y : playerWorldY + 0.50,
-            playerWorldY + 0.32,
-            playerWorldY + 0.68
+          const retractOut = THREE.MathUtils.smoothstep(activeStrikeP, 0.44, 0.88);
+          const arcAng = THREE.MathUtils.lerp(
+            THREE.MathUtils.lerp(chAng, 0.0, sweepIn),
+            -0.58,
+            retractOut
           );
-          const exX = _rHipWorld.x + aimX * extDist + kickLeftX * latSwing;
-          const exZ = _rHipWorld.z + aimZ * extDist + kickLeftZ * latSwing;
+          const extDist = THREE.MathUtils.clamp(targetHorizDist, 0.46, 0.80);
+          const extY = THREE.MathUtils.clamp(
+            combatTargetWorld ? combatTargetWorld.y : playerWorldY + 0.48,
+            playerWorldY + 0.30,
+            playerWorldY + 0.72
+          );
+          const curRad = THREE.MathUtils.lerp(chRad, extDist, drive);
+          const dirX = aimX * Math.cos(arcAng) + kickLeftX * Math.sin(arcAng);
+          const dirZ = aimZ * Math.cos(arcAng) + kickLeftZ * Math.sin(arcAng);
 
-          const kX = THREE.MathUtils.lerp(chX, exX, drive);
+          const kX = _rHipWorld.x + dirX * curRad;
           const kY = THREE.MathUtils.lerp(chY, extY, drive);
-          const kZ = THREE.MathUtils.lerp(chZ, exZ, drive);
+          const kZ = _rHipWorld.z + dirZ * curRad;
           _rTargetWorld.set(
             THREE.MathUtils.lerp(_rTargetWorld.x, kX, w),
             THREE.MathUtils.lerp(_rTargetWorld.y, kY, w),
             THREE.MathUtils.lerp(_rTargetWorld.z, kZ, w)
           );
-          rPitchFinal = THREE.MathUtils.lerp(rPitchFinal, 0.42, drive);
-          rYawFinal = THREE.MathUtils.lerp(rYawFinal, 0.36, w);
-          rBlendFinal = THREE.MathUtils.lerp(rBlendFinal, 0.98, w);
-          rLevelFinal = THREE.MathUtils.lerp(rLevelFinal, 0.88, w);
+          rPitchFinal = THREE.MathUtils.lerp(rPitchFinal, 0.48, drive);
+          rYawFinal = THREE.MathUtils.lerp(rYawFinal, 0.44, w);
+          rBlendFinal = THREE.MathUtils.lerp(rBlendFinal, 0.99, w);
+          rLevelFinal = THREE.MathUtils.lerp(rLevelFinal, 0.90, w);
           _kickPoleWorld.set(
-            -kickLeftX * 0.58 + aimX * 0.38,
-            0.72,
-            -kickLeftZ * 0.58 + aimZ * 0.38
+            -kickLeftX * 0.64 + aimX * 0.36,
+            0.78,
+            -kickLeftZ * 0.64 + aimZ * 0.36
           );
         } else {
-          // CLINCH_KNEE: fold shin behind while driving knee straight up-forward into target
+          // CLINCH_KNEE: fold shin tight behind thigh while thrusting knee forward-up into target
           const { load, drive } = strikeCurve(activeStrikeP, 0.11, 0.30, 0.42, 0.90);
           const w = Math.max(load, drive);
-          const kneeTargetDist = THREE.MathUtils.clamp(targetHorizDist, 0.24, 0.42);
+          const kneeTargetDist = THREE.MathUtils.clamp(targetHorizDist, 0.24, 0.48);
           const kneeTargetY = THREE.MathUtils.clamp(
-            combatTargetWorld ? combatTargetWorld.y : playerWorldY + 0.98,
-            playerWorldY + 0.80,
-            playerWorldY + 1.18
+            combatTargetWorld ? combatTargetWorld.y : playerWorldY + 1.02,
+            playerWorldY + 0.82,
+            playerWorldY + 1.24
           );
           const chX = _rHipWorld.x + aimX * 0.06;
-          const chY = playerWorldY + 0.40;
+          const chY = playerWorldY + 0.42;
           const chZ = _rHipWorld.z + aimZ * 0.06;
 
-          const exX = _rHipWorld.x + aimX * (kneeTargetDist - 0.14);
-          const exY = Math.max(playerWorldY + 0.32, kneeTargetY - 0.35);
-          const exZ = _rHipWorld.z + aimZ * (kneeTargetDist - 0.14);
+          const exX = _rHipWorld.x + aimX * (kneeTargetDist - 0.16);
+          const exY = Math.max(playerWorldY + 0.34, kneeTargetY - 0.32);
+          const exZ = _rHipWorld.z + aimZ * (kneeTargetDist - 0.16);
 
           const kX = THREE.MathUtils.lerp(chX, exX, drive);
           const kY = THREE.MathUtils.lerp(chY, exY, drive);
@@ -4339,11 +4367,11 @@ export function updatePlayerAnimation(
             THREE.MathUtils.lerp(_rTargetWorld.y, kY, w),
             THREE.MathUtils.lerp(_rTargetWorld.z, kZ, w)
           );
-          rPitchFinal = THREE.MathUtils.lerp(rPitchFinal, 0.76, drive);
+          rPitchFinal = THREE.MathUtils.lerp(rPitchFinal, 0.84, drive);
           rYawFinal = THREE.MathUtils.lerp(rYawFinal, -0.05, w);
-          rBlendFinal = THREE.MathUtils.lerp(rBlendFinal, 0.98, w);
-          rLevelFinal = THREE.MathUtils.lerp(rLevelFinal, 0.92, w);
-          _kickPoleWorld.set(aimX * 0.72 - kickLeftX * 0.06, 0.70, aimZ * 0.72 - kickLeftZ * 0.06);
+          rBlendFinal = THREE.MathUtils.lerp(rBlendFinal, 0.99, w);
+          rLevelFinal = THREE.MathUtils.lerp(rLevelFinal, 0.94, w);
+          _kickPoleWorld.set(aimX * 0.78 - kickLeftX * 0.05, 0.78, aimZ * 0.78 - kickLeftZ * 0.05);
         }
 
         joints.pelvis.getWorldQuaternion(_pelvisInvQ);
@@ -4726,7 +4754,7 @@ export function updatePlayerAnimation(
     if (combatTargetWorld) {
       _combatTargetDelta.subVectors(combatTargetWorld, _combatAnchorWorld);
       tgtL = THREE.MathUtils.clamp(_combatTargetDelta.dot(_combatLeft), -0.34, 0.34);
-      tgtU = THREE.MathUtils.clamp(_combatTargetDelta.y, -0.38, 0.36);
+      tgtU = THREE.MathUtils.clamp(_combatTargetDelta.y, -0.86, 0.36);
       tgtF = THREE.MathUtils.clamp(_combatTargetDelta.dot(_combatFwd), 0.22, 0.94);
       hasLockCoords = true;
     }
@@ -4872,7 +4900,7 @@ export function updatePlayerAnimation(
         const scoopArc = Math.sin(THREE.MathUtils.clamp((activeStrikeP - 0.12) / 0.20, 0, 1) * Math.PI);
         const strikeW = Math.max(load, drive);
         const hitL = hasLockCoords ? THREE.MathUtils.clamp(tgtL, -0.18, 0.16) : 0.0;
-        const hitU = hasLockCoords ? THREE.MathUtils.clamp(tgtU, -0.18, 0.20) : 0.14;
+        const hitU = hasLockCoords ? THREE.MathUtils.clamp(tgtU, -0.72, 0.20) : 0.14;
         const hitF = hasLockCoords ? THREE.MathUtils.clamp(tgtF, 0.34, rShF + 0.49) : rShF + 0.44;
 
         rx = THREE.MathUtils.lerp(rx, -0.14, load);
@@ -4900,7 +4928,7 @@ export function updatePlayerAnimation(
         const scoopArc = Math.sin(THREE.MathUtils.clamp((activeStrikeP - 0.12) / 0.20, 0, 1) * Math.PI);
         const strikeW = Math.max(load, drive);
         const hitL = hasLockCoords ? THREE.MathUtils.clamp(tgtL, -0.16, 0.18) : 0.0;
-        const hitU = hasLockCoords ? THREE.MathUtils.clamp(tgtU, -0.18, 0.20) : 0.14;
+        const hitU = hasLockCoords ? THREE.MathUtils.clamp(tgtU, -0.72, 0.20) : 0.14;
         const hitF = hasLockCoords ? THREE.MathUtils.clamp(tgtF, 0.34, lShF + 0.47) : lShF + 0.42;
 
         lx = THREE.MathUtils.lerp(lx, 0.14, load);
@@ -4929,7 +4957,7 @@ export function updatePlayerAnimation(
         const arcFlare = Math.sin(THREE.MathUtils.clamp((activeStrikeP - 0.12) / 0.21, 0, 1) * Math.PI);
         const swingW = Math.max(load * 0.4, drive);
         const hitL = hasLockCoords ? THREE.MathUtils.clamp(tgtL + 0.02, -0.12, 0.20) : 0.07;
-        const hitU = hasLockCoords ? THREE.MathUtils.clamp(tgtU, -0.06, 0.20) : 0.12;
+        const hitU = hasLockCoords ? THREE.MathUtils.clamp(tgtU, -0.72, 0.20) : 0.12;
         const hitF = hasLockCoords ? THREE.MathUtils.clamp(tgtF, 0.34, rShF + 0.49) : rShF + 0.44;
 
         rx = THREE.MathUtils.lerp(rx, -0.21, load);
@@ -4955,7 +4983,7 @@ export function updatePlayerAnimation(
         const arcFlare = Math.sin(THREE.MathUtils.clamp((activeStrikeP - 0.12) / 0.21, 0, 1) * Math.PI);
         const swingW = Math.max(load * 0.4, drive);
         const hitL = hasLockCoords ? THREE.MathUtils.clamp(tgtL - 0.02, -0.20, 0.12) : -0.07;
-        const hitU = hasLockCoords ? THREE.MathUtils.clamp(tgtU, -0.06, 0.20) : 0.12;
+        const hitU = hasLockCoords ? THREE.MathUtils.clamp(tgtU, -0.72, 0.20) : 0.12;
         const hitF = hasLockCoords ? THREE.MathUtils.clamp(tgtF, 0.34, lShF + 0.47) : lShF + 0.42;
 
         lx = THREE.MathUtils.lerp(lx, 0.21, load);
@@ -5143,42 +5171,44 @@ export function updatePlayerAnimation(
         const { load, drive } = strikeCurve(activeStrikeP, 0.14, 0.34, 0.46, 0.92);
         activeLoad = load;
         activeDrive = drive;
-        const w = Math.max(load * 0.4, drive);
-        rx = THREE.MathUtils.lerp(rx, -0.22, drive);
-        ry = THREE.MathUtils.lerp(ry, -0.04, drive);
-        rz = THREE.MathUtils.lerp(rz, 0.08, drive);
-        lx = THREE.MathUtils.lerp(lx, 0.11, w);
-        ly = THREE.MathUtils.lerp(ly, 0.20, w);
+        const w = Math.max(load * 0.45, drive);
+        rx = THREE.MathUtils.lerp(rx, -0.26, drive);
+        ry = THREE.MathUtils.lerp(ry, -0.06, drive);
+        rz = THREE.MathUtils.lerp(rz, -0.06, drive);
+        rPoleX = THREE.MathUtils.lerp(rPoleX, -0.58, drive);
+        rPoleY = THREE.MathUtils.lerp(rPoleY, -0.42, drive);
+        lx = THREE.MathUtils.lerp(lx, 0.08, w);
+        ly = THREE.MathUtils.lerp(ly, 0.22, w);
         lz = THREE.MathUtils.lerp(lz, 0.24, w);
       } else if (punchType === 'ROUNDHOUSE_KICK' || punchType === 'LOW_LEG_KICK') {
         const { load, drive } = strikeCurve(activeStrikeP, 0.14, 0.35, 0.46, 0.92);
         activeLoad = load;
         activeDrive = drive;
-        const w = Math.max(load * 0.4, drive);
-        rx = THREE.MathUtils.lerp(rx, -0.28, drive);
-        ry = THREE.MathUtils.lerp(ry, -0.14, drive);
-        rz = THREE.MathUtils.lerp(rz, 0.02, drive);
-        rPoleX = THREE.MathUtils.lerp(rPoleX, -0.65, drive);
-        rPoleY = THREE.MathUtils.lerp(rPoleY, -0.55, drive);
-        lx = THREE.MathUtils.lerp(lx, 0.12, w);
-        ly = THREE.MathUtils.lerp(ly, 0.21, w);
-        lz = THREE.MathUtils.lerp(lz, 0.22, w);
+        const w = Math.max(load * 0.45, drive);
+        rx = THREE.MathUtils.lerp(rx, -0.34, drive);
+        ry = THREE.MathUtils.lerp(ry, -0.18, drive);
+        rz = THREE.MathUtils.lerp(rz, -0.06, drive);
+        rPoleX = THREE.MathUtils.lerp(rPoleX, -0.78, drive);
+        rPoleY = THREE.MathUtils.lerp(rPoleY, -0.62, drive);
+        lx = THREE.MathUtils.lerp(lx, 0.06, w);
+        ly = THREE.MathUtils.lerp(ly, 0.23, w);
+        lz = THREE.MathUtils.lerp(lz, 0.23, w);
       } else {
         // CLINCH_KNEE: Thai plum clinch reach forward pulling neck/collar into rising knee
         const { load, drive } = strikeCurve(activeStrikeP, 0.11, 0.30, 0.42, 0.90);
         activeLoad = load;
         activeDrive = drive;
-        const w = Math.max(load * 0.5, drive);
-        const reachZ = THREE.MathUtils.lerp(0.26, 0.45, load) - drive * 0.14;
-        const reachY = THREE.MathUtils.lerp(0.18, 0.22, load) - drive * 0.16;
-        lx = THREE.MathUtils.lerp(lx, 0.085, w);
+        const w = Math.max(load * 0.55, drive);
+        const reachZ = THREE.MathUtils.lerp(0.28, 0.48, load) - drive * 0.16;
+        const reachY = THREE.MathUtils.lerp(0.20, 0.24, load) - drive * 0.20;
+        lx = THREE.MathUtils.lerp(lx, 0.08, w);
         ly = THREE.MathUtils.lerp(ly, reachY, w);
         lz = THREE.MathUtils.lerp(lz, reachZ, w);
-        rx = THREE.MathUtils.lerp(rx, -0.085, w);
+        rx = THREE.MathUtils.lerp(rx, -0.08, w);
         ry = THREE.MathUtils.lerp(ry, reachY, w);
         rz = THREE.MathUtils.lerp(rz, reachZ, w);
-        lHandPitch = THREE.MathUtils.lerp(lHandPitch, -0.35, w);
-        rHandPitch = THREE.MathUtils.lerp(rHandPitch, -0.35, w);
+        lHandPitch = THREE.MathUtils.lerp(lHandPitch, -0.40, w);
+        rHandPitch = THREE.MathUtils.lerp(rHandPitch, -0.40, w);
       }
     }
 

@@ -136,17 +136,23 @@ export function shortestAngleDiff(from: number, to: number): number {
   return normalizeAngle(to - from);
 }
 
-export function sampleWorldGroundHeight(
+export function sampleSupportGroundHeight(
   colliders: WorldBoxCollider[],
   getBaseSurfaceAt: (x: number, z: number) => SurfaceType,
   x: number,
   z: number,
-  refY: number
+  refY: number,
+  supportRadius: number = PHYSICS_CONSTANTS.SUPPORT_RADIUS
 ): number {
   let maxFloor = getBaseSurfaceAt(x, z) === 'asphalt' ? 0.022 : 0.0;
+  const rSq = supportRadius * supportRadius;
   for (let i = 0; i < colliders.length; i++) {
     const box = colliders[i];
-    if (x >= box.minX && x <= box.maxX && z >= box.minZ && z <= box.maxZ) {
+    const cx = THREE.MathUtils.clamp(x, box.minX, box.maxX);
+    const cz = THREE.MathUtils.clamp(z, box.minZ, box.maxZ);
+    const dx = x - cx;
+    const dz = z - cz;
+    if (dx * dx + dz * dz <= rSq) {
       // Reject vertical walls/crates rising above stair step height (0.36m covers both 0.14m and 0.28m stairs)
       if (box.maxY <= refY + 0.36 && box.maxY > maxFloor) {
         maxFloor = box.maxY;
@@ -154,6 +160,23 @@ export function sampleWorldGroundHeight(
     }
   }
   return maxFloor;
+}
+
+export function sampleWorldGroundHeight(
+  colliders: WorldBoxCollider[],
+  getBaseSurfaceAt: (x: number, z: number) => SurfaceType,
+  x: number,
+  z: number,
+  refY: number
+): number {
+  return sampleSupportGroundHeight(
+    colliders,
+    getBaseSurfaceAt,
+    x,
+    z,
+    refY,
+    PHYSICS_CONSTANTS.SUPPORT_RADIUS
+  );
 }
 
 /**
@@ -185,6 +208,7 @@ export class PhysicsEngine {
 
   private worldTime = 0;
   private readonly dummyBumpNextTime = new WeakMap<FightingDummy, number>();
+  private readonly dummySweeperNextTime = new WeakMap<FightingDummy, number>();
 
   constructor(world: PhysicsWorldData) {
     this.world = world;
@@ -217,6 +241,20 @@ export class PhysicsEngine {
         if (box.maxY <= currentY + stepAllowance + 0.02 && box.maxY > maxFloor) {
           maxFloor = box.maxY;
           surface = box.surface;
+        }
+      }
+    }
+    for (const dummy of this.world.dummies) {
+      const rag = dummy.getActiveRagdoll?.();
+      if (rag && (rag.mode === 'LIMP' || rag.mode === 'GET_UP')) {
+        const bodyTop = rag.sampleBodySupportHeight(
+          x,
+          z,
+          PHYSICS_CONSTANTS.SUPPORT_RADIUS + 0.04,
+          currentY + stepAllowance + 0.06
+        );
+        if (bodyTop > maxFloor) {
+          maxFloor = bodyTop;
         }
       }
     }
@@ -402,6 +440,8 @@ export class PhysicsEngine {
 
       // Prevent swinging door from passing through living dummies and shove human dummies on fast swing
       for (const dummy of this.world.dummies) {
+        const rag = dummy.getActiveRagdoll?.();
+        if (rag && rag.mode !== 'CALM') continue;
         if (dummy.health <= 0) continue;
         if (dummy.baseY + dummy.height <= door.baseY || dummy.baseY >= door.baseY + door.height) {
           continue;
@@ -512,6 +552,8 @@ export class PhysicsEngine {
       const armY = sw.baseY + sw.armHeight;
 
       for (const dummy of this.world.dummies) {
+        const rag = dummy.getActiveRagdoll?.();
+        if (rag && rag.mode !== 'CALM') continue;
         if (dummy.health <= 0 || !dummy.applyHitImpulse) continue;
         if (dummy.baseY + dummy.height < armY - sw.armRadius || dummy.baseY > armY + sw.armRadius) {
           continue;
@@ -523,12 +565,16 @@ export class PhysicsEngine {
         const cz = sw.z + armDirZ * proj;
         const dist = Math.hypot(dummy.x - cx, dummy.z - cz);
         if (dist < dummy.radius + sw.armRadius) {
-          const tanSign = sw.angularSpeed >= 0 ? 1 : -1;
-          const tanX = -Math.sin(sw.angle) * tanSign;
-          const tanZ = -Math.cos(sw.angle) * tanSign;
-          const tipSpeed = Math.abs(sw.angularSpeed) * proj;
-          const hitStrength = THREE.MathUtils.clamp(tipSpeed * 1.15, 2.2, 6.2);
-          dummy.applyHitImpulse(tanX * hitStrength, tanZ * hitStrength, hitStrength, false, 0.8, undefined);
+          const nextAllowed = this.dummySweeperNextTime.get(dummy) ?? 0;
+          if (this.worldTime >= nextAllowed) {
+            const tanSign = sw.angularSpeed >= 0 ? 1 : -1;
+            const tanX = -Math.sin(sw.angle) * tanSign;
+            const tanZ = -Math.cos(sw.angle) * tanSign;
+            const tipSpeed = Math.abs(sw.angularSpeed) * proj;
+            const hitStrength = THREE.MathUtils.clamp(tipSpeed * 1.15, 2.2, 6.2);
+            dummy.applyHitImpulse(tanX * hitStrength, tanZ * hitStrength, hitStrength, false, 0.8, undefined);
+            this.dummySweeperNextTime.set(dummy, this.worldTime + 0.30);
+          }
         }
       }
     }
@@ -604,20 +650,83 @@ export class PhysicsEngine {
     return null;
   }
 
+  public resolveDummyPairCollisions(): void {
+    const dummies = this.world.dummies;
+    for (let i = 0; i < dummies.length; i++) {
+      const a = dummies[i];
+      const ragA = a.getActiveRagdoll?.() ?? null;
+      const activeA = Boolean(ragA && ragA.mode !== 'CALM');
+
+      for (let j = i + 1; j < dummies.length; j++) {
+        const b = dummies[j];
+        const ragB = b.getActiveRagdoll?.() ?? null;
+        const activeB = Boolean(ragB && ragB.mode !== 'CALM');
+
+        if (activeA && activeB) {
+          // Handled via 11-segment rigid-body collisions in RagdollEngine.resolveAllInterRagdollCollisions()
+          continue;
+        }
+
+        if (activeA && !activeB && ragA) {
+          if (b.health <= 0) continue;
+          ragA.resolveCylinderObstacle(b.x, b.z, b.radius, b.baseY, b.baseY + b.height);
+          continue;
+        }
+
+        if (!activeA && activeB && ragB) {
+          if (a.health <= 0) continue;
+          ragB.resolveCylinderObstacle(a.x, a.z, a.radius, a.baseY, a.baseY + a.height);
+          continue;
+        }
+
+        // Neither is an active ragdoll: procedural/post dummy horizontal separation
+        if (a.health <= 0 || b.health <= 0) continue;
+        if (a.baseY + a.height <= b.baseY || a.baseY >= b.baseY + b.height) continue;
+
+        const dx = b.x - a.x;
+        const dz = b.z - a.z;
+        const dist = Math.hypot(dx, dz);
+        const minDist = a.radius + b.radius;
+        if (dist < minDist) {
+          const nx = dist > 1e-5 ? dx / dist : 1;
+          const nz = dist > 1e-5 ? dz / dist : 0;
+          const pen = minDist - dist;
+          const nudgeA = a.kind === 'human' && a.applyExternalNudge ? a.applyExternalNudge : null;
+          const nudgeB = b.kind === 'human' && b.applyExternalNudge ? b.applyExternalNudge : null;
+          if (nudgeA && nudgeB) {
+            nudgeA(-nx * pen * 0.5, -nz * pen * 0.5);
+            nudgeB(nx * pen * 0.5, nz * pen * 0.5);
+          } else if (nudgeA) {
+            nudgeA(-nx * pen, -nz * pen);
+          } else if (nudgeB) {
+            nudgeB(nx * pen, nz * pen);
+          }
+        }
+      }
+    }
+  }
+
   public stepWorld(dt: number): void {
     this.worldTime += dt;
     this.stepDoors(dt);
     this.stepSweepers(dt);
     this.stepDummies(dt);
+    this.resolveDummyPairCollisions();
   }
 
   public resolveDummyCollisions(
     pos: THREE.Vector3,
     vel: THREE.Vector3,
     currentRotation: number,
-    height: number
+    height: number,
+    dt = 1 / 60
   ): void {
     for (const dummy of this.world.dummies) {
+      const rag = dummy.getActiveRagdoll?.();
+      if (rag && (rag.mode === 'LIMP' || rag.mode === 'GET_UP')) {
+        rag.resolveStandingPlayerPush(pos, vel, PHYSICS_CONSTANTS.PLAYER_RADIUS, height, dt);
+        continue;
+      }
       if (dummy.health <= 0) continue;
       if (pos.y + height <= dummy.baseY || pos.y >= dummy.baseY + dummy.height) {
         continue;
@@ -1132,7 +1241,7 @@ export class PhysicsEngine {
         doorBargeCooldown: 1,
         sprintMeter: 0,
       });
-      this.resolveDummyCollisions(pos, vel, currentRotation, activeHeight);
+      this.resolveDummyCollisions(pos, vel, currentRotation, activeHeight, subDt);
     }
 
     floor = this.getFloorHeightUnder(pos.x, pos.z, pos.y, stepAllowance);
@@ -1231,7 +1340,7 @@ export class PhysicsEngine {
         localDoorCooldown = 0.45;
         localSprintMeter = barge.nextSprintMeter;
       }
-      this.resolveDummyCollisions(pos, vel, params.currentRotation, activeHeight);
+      this.resolveDummyCollisions(pos, vel, params.currentRotation, activeHeight, subDt);
     }
 
     if (
