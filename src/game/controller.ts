@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { CombatContext, CombatEngine } from './combatEngine';
+import { CombatContext, CombatEngine } from './combat';
 import {
   evaluateClipFrame,
   exportCharacterGlb,

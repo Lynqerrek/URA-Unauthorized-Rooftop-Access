@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { CombatEngine } from '../combatEngine';
+import { CombatEngine } from '../combat';
 import { CharacterSweepResult, PHYSICS_CONSTANTS, PhysicsEngine } from '../physicsEngine';
 import { DoorReachInfo } from '../playerAnims';
 import { RagdollEngine } from '../ragdoll';

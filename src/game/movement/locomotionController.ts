@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { CombatEngine } from '../combatEngine';
+import { CombatEngine } from '../combat';
 import { LOCOMOTION_CONSTANTS } from '../locomotion/spec';
 import {
   CharacterSweepResult,

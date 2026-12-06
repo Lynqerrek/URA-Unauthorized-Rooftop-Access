@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { CombatEngine } from '../combatEngine';
+import { CombatEngine } from '../combat';
 import { PHYSICS_CONSTANTS, PhysicsEngine } from '../physicsEngine';
 import { AnimRuntimeState } from '../playerAnims';
 import { PlayerRig } from '../playerModel';

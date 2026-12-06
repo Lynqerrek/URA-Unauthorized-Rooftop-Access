@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { CombatEngine } from '../combatEngine';
+import { CombatEngine } from '../combat';
 import { PHYSICS_CONSTANTS } from '../physicsEngine';
 import { getPhysiqueModifiers } from '../physique';
 import { ControllerSettings, SurfaceType } from '../types';
