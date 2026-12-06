@@ -127,7 +127,12 @@ export class StrikeExecutionController {
     state.combatStrikeId++;
 
     if (state.lockedTargetDummy) {
-      if (type === 'LOW_LEG_KICK') {
+      const isFlooredTarget =
+        state.lockedTargetHeadWorld.y - ctx.pos.y < 0.78 &&
+        state.lockedTargetChestWorld.y - ctx.pos.y < 0.78;
+      if (isFlooredTarget) {
+        state.lockedTargetWorld.copy(state.lockedTargetParts[state.lockedTargetPart]);
+      } else if (type === 'LOW_LEG_KICK') {
         state.lockedTargetWorld.copy(
           state.lockedTargetPart === 'R_LEG'
             ? state.lockedTargetParts.R_LEG
@@ -310,8 +315,14 @@ export class StrikeExecutionController {
           )
         );
       }
-      if (!state.punchHitApplied && p >= hitPeak) {
-        impactEvaluator.evaluatePunchImpact(state, targetLock, physics, ctx);
+      if (!state.punchHitApplied) {
+        if (isKickOrKnee) {
+          if (p >= 0.15) {
+            impactEvaluator.evaluateLegStrikeStep(state, targetLock, physics, ctx, p, hitPeak);
+          }
+        } else if (p >= hitPeak) {
+          impactEvaluator.evaluatePunchImpact(state, targetLock, physics, ctx);
+        }
       }
 
       // Preserve punch lunge momentum into impact peak, then plant crisply

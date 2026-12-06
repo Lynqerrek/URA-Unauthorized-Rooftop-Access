@@ -10,6 +10,7 @@ import {
   DoorBargeEvent,
   DoorCollisionOptions,
   HorizontalVelocityParams,
+  KickObstacleHit,
   PhysicsWorldData,
   SweeperHitResult,
   WallBlockInfo,
@@ -69,6 +70,16 @@ export class PhysicsEngine {
   public isPointBlockedByCollider(x: number, y: number, z: number, pad = 0.18): boolean {
     return this.queries.isPointBlockedByCollider(this.world, x, y, z, pad);
   }
+
+  public sweepKickObstacle = (
+    from: THREE.Vector3,
+    to: THREE.Vector3,
+    radius: number,
+    floorIgnoreY: number,
+    out: KickObstacleHit
+  ): KickObstacleHit => {
+    return this.queries.sweepKickObstacle(this.world, from, to, radius, floorIgnoreY, out);
+  };
 
   public resolveCeilingCollisions(pos: THREE.Vector3, vel: THREE.Vector3, height: number): void {
     this.collisions.resolveCeilingCollisions(this.world, pos, vel, height);

@@ -55,8 +55,22 @@ export class StrikeSelector {
       ctx.currentRotation,
       ctx.crouching
     );
+    const isFlooredTarget = Boolean(
+      state.lockedTargetDummy &&
+        state.combatTargetLower &&
+        state.lockedTargetHeadWorld.y < ctx.pos.y + 0.82
+    );
     if (ctx.crouching) {
       return 'LOW_LEG_KICK';
+    }
+    if (isFlooredTarget) {
+      if (ctx.hasActiveMoveInput && (ctx.lastMoveFwd < -0.35 || Math.abs(ctx.lastMoveLeft) > 0.35)) {
+        return 'LOW_LEG_KICK';
+      }
+      const flooredKicks: PunchStrikeType[] = ['LOW_LEG_KICK', 'FRONT_PUSH_KICK'];
+      const picked = flooredKicks[state.kickOpenerCycle % flooredKicks.length];
+      state.kickOpenerCycle = (state.kickOpenerCycle + 1) % flooredKicks.length;
+      return picked;
     }
     if (ctx.hasActiveMoveInput) {
       if (ctx.lastMoveFwd < -0.45) {

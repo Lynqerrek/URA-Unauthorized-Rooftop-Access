@@ -12,6 +12,7 @@ export {
   type DoorBargeEvent,
   type DoorCollisionOptions,
   type HorizontalVelocityParams,
+  type KickObstacleHit,
   type PhysicsWorldData,
   type SweeperHitResult,
   type WallBlockInfo,

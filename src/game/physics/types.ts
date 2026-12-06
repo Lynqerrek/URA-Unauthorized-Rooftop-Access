@@ -64,6 +64,21 @@ export interface WallCollisionHit {
   minBoxY: number;
 }
 
+export interface KickObstacleHit {
+  hit: boolean;
+  t: number;
+  pointX: number;
+  pointY: number;
+  pointZ: number;
+  normalX: number;
+  normalY: number;
+  normalZ: number;
+  surface: SurfaceType | 'door';
+  door?: SwingingDoor;
+  doorProj?: number;
+  doorNormSign?: number;
+}
+
 export interface DoorCollisionOptions {
   allowPush?: boolean;
   allowHandPush?: boolean;

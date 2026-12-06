@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { SurfaceType, WorldBoxCollider } from '../types';
-import { PHYSICS_CONSTANTS, PhysicsWorldData, WallBlockInfo } from './types';
+import { KickObstacleHit, PHYSICS_CONSTANTS, PhysicsWorldData, WallBlockInfo } from './types';
 
 export function sampleSupportGroundHeight(
   colliders: WorldBoxCollider[],
@@ -280,5 +280,244 @@ export class WorldQuerySolver {
       }
     }
     return false;
+  }
+
+  /**
+   * Sweeps a sphere of `radius` along segment [from -> to] against world box colliders
+   * and swinging doors, returning the earliest wall/obstacle/door contact and outward normal.
+   */
+  public sweepKickObstacle(
+    world: PhysicsWorldData,
+    from: THREE.Vector3,
+    to: THREE.Vector3,
+    radius: number,
+    floorIgnoreY: number,
+    out: KickObstacleHit
+  ): KickObstacleHit {
+    out.hit = false;
+    out.t = 1;
+    out.pointX = to.x;
+    out.pointY = to.y;
+    out.pointZ = to.z;
+    out.normalX = 0;
+    out.normalY = 1;
+    out.normalZ = 0;
+    out.surface = 'concrete';
+    out.door = undefined;
+    out.doorProj = undefined;
+    out.doorNormSign = undefined;
+
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const dz = to.z - from.z;
+    if (dx * dx + dy * dy + dz * dz < 1e-8) {
+      return out;
+    }
+
+    let bestT = 1.0001;
+
+    const testExpandedAabb = (
+      ox: number,
+      oy: number,
+      oz: number,
+      vx: number,
+      vy: number,
+      vz: number,
+      minX: number,
+      maxX: number,
+      minY: number,
+      maxY: number,
+      minZ: number,
+      maxZ: number
+    ): { t: number; nx: number; ny: number; nz: number } | null => {
+      let tMin = 0;
+      let tMax = 1;
+      let hitNx = 0;
+      let hitNy = 0;
+      let hitNz = 0;
+
+      // X slab
+      if (Math.abs(vx) < 1e-7) {
+        if (ox < minX || ox > maxX) return null;
+      } else {
+        const inv = 1 / vx;
+        let t1 = (minX - ox) * inv;
+        let t2 = (maxX - ox) * inv;
+        let nSign = -1;
+        if (t1 > t2) {
+          const tmp = t1;
+          t1 = t2;
+          t2 = tmp;
+          nSign = 1;
+        }
+        if (t1 > tMin) {
+          tMin = t1;
+          hitNx = nSign;
+          hitNy = 0;
+          hitNz = 0;
+        }
+        if (t2 < tMax) tMax = t2;
+        if (tMin > tMax) return null;
+      }
+
+      // Y slab
+      if (Math.abs(vy) < 1e-7) {
+        if (oy < minY || oy > maxY) return null;
+      } else {
+        const inv = 1 / vy;
+        let t1 = (minY - oy) * inv;
+        let t2 = (maxY - oy) * inv;
+        let nSign = -1;
+        if (t1 > t2) {
+          const tmp = t1;
+          t1 = t2;
+          t2 = tmp;
+          nSign = 1;
+        }
+        if (t1 > tMin) {
+          tMin = t1;
+          hitNx = 0;
+          hitNy = nSign;
+          hitNz = 0;
+        }
+        if (t2 < tMax) tMax = t2;
+        if (tMin > tMax) return null;
+      }
+
+      // Z slab
+      if (Math.abs(vz) < 1e-7) {
+        if (oz < minZ || oz > maxZ) return null;
+      } else {
+        const inv = 1 / vz;
+        let t1 = (minZ - oz) * inv;
+        let t2 = (maxZ - oz) * inv;
+        let nSign = -1;
+        if (t1 > t2) {
+          const tmp = t1;
+          t1 = t2;
+          t2 = tmp;
+          nSign = 1;
+        }
+        if (t1 > tMin) {
+          tMin = t1;
+          hitNx = 0;
+          hitNy = 0;
+          hitNz = nSign;
+        }
+        if (t2 < tMax) tMax = t2;
+        if (tMin > tMax) return null;
+      }
+
+      // Segment starts inside expanded box: pick outward normal of closest face only if moving deeper
+      if (tMin === 0 && hitNx === 0 && hitNy === 0 && hitNz === 0) {
+        const dLeft = Math.abs(ox - minX);
+        const dRight = Math.abs(maxX - ox);
+        const dBot = Math.abs(oy - minY);
+        const dTop = Math.abs(maxY - oy);
+        const dFront = Math.abs(oz - minZ);
+        const dBack = Math.abs(maxZ - oz);
+        const minD = Math.min(dLeft, dRight, dBot, dTop, dFront, dBack);
+        if (minD === dLeft) hitNx = -1;
+        else if (minD === dRight) hitNx = 1;
+        else if (minD === dBot) hitNy = -1;
+        else if (minD === dTop) hitNy = 1;
+        else if (minD === dFront) hitNz = -1;
+        else hitNz = 1;
+        if (vx * hitNx + vy * hitNy + vz * hitNz >= -1e-4) {
+          return null;
+        }
+      }
+
+      return { t: tMin, nx: hitNx, ny: hitNy, nz: hitNz };
+    };
+
+    for (const box of world.colliders) {
+      // Skip ground-level support slabs beneath kickable obstacle height
+      if (box.maxY <= floorIgnoreY + 0.12) continue;
+
+      const hit = testExpandedAabb(
+        from.x,
+        from.y,
+        from.z,
+        dx,
+        dy,
+        dz,
+        box.minX - radius,
+        box.maxX + radius,
+        box.minY - radius,
+        box.maxY + radius,
+        box.minZ - radius,
+        box.maxZ + radius
+      );
+      if (!hit || hit.t >= bestT) continue;
+      // Ignore grazing top-down ground-step contact if box is low
+      if (hit.ny > 0.65 && box.maxY <= floorIgnoreY + 0.18) continue;
+
+      bestT = hit.t;
+      out.hit = true;
+      out.t = hit.t;
+      out.pointX = from.x + dx * hit.t;
+      out.pointY = from.y + dy * hit.t;
+      out.pointZ = from.z + dz * hit.t;
+      out.normalX = hit.nx;
+      out.normalY = hit.ny;
+      out.normalZ = hit.nz;
+      out.surface = box.surface;
+      out.door = undefined;
+      out.doorProj = undefined;
+      out.doorNormSign = undefined;
+    }
+
+    for (const door of world.doors) {
+      const c = Math.cos(door.angle);
+      const s = Math.sin(door.angle);
+      const leafX = door.closedDirX * c + door.closedDirZ * s;
+      const leafZ = -door.closedDirX * s + door.closedDirZ * c;
+      const normX = leafZ;
+      const normZ = -leafX;
+
+      const relFromX = from.x - door.hingeX;
+      const relFromZ = from.z - door.hingeZ;
+      const ox = relFromX * leafX + relFromZ * leafZ;
+      const oy = from.y;
+      const oz = relFromX * normX + relFromZ * normZ;
+
+      const vx = dx * leafX + dz * leafZ;
+      const vy = dy;
+      const vz = dx * normX + dz * normZ;
+
+      const halfThick = door.thickness * 0.5;
+      const hit = testExpandedAabb(
+        ox,
+        oy,
+        oz,
+        vx,
+        vy,
+        vz,
+        0 - radius,
+        door.width + radius,
+        door.baseY - radius,
+        door.baseY + door.height + radius,
+        -halfThick - radius,
+        halfThick + radius
+      );
+      if (!hit || hit.t >= bestT) continue;
+
+      bestT = hit.t;
+      out.hit = true;
+      out.t = hit.t;
+      out.pointX = from.x + dx * hit.t;
+      out.pointY = from.y + dy * hit.t;
+      out.pointZ = from.z + dz * hit.t;
+      out.normalX = hit.nx * leafX + hit.nz * normX;
+      out.normalY = hit.ny;
+      out.normalZ = hit.nx * leafZ + hit.nz * normZ;
+      out.surface = 'door';
+      out.door = door;
+      out.doorProj = THREE.MathUtils.clamp(ox + vx * hit.t, 0.05, door.width);
+      out.doorNormSign = oz >= 0 ? 1 : -1;
+    }
+
+    return out;
   }
 }

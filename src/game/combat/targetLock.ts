@@ -92,7 +92,8 @@ export class TargetLockController {
     for (const dummy of dummies) {
       const dummyRag = dummy.getActiveRagdoll?.();
       const isRagdollRecovering = dummyRag?.mode === 'GET_UP';
-      if (dummy.health <= 0 && !isRagdollRecovering) continue;
+      const isRagdollLimp = dummyRag?.mode === 'LIMP';
+      if (dummy.health <= 0 && !isRagdollRecovering && !isRagdollLimp) continue;
       if (dummy.baseY > ctx.pos.y + 2.0 || dummy.baseY + dummy.height < ctx.pos.y - 0.55) {
         continue;
       }
@@ -114,13 +115,19 @@ export class TargetLockController {
         this.combatCandDirTmp.subVectors(pt, ctx.camCurrentPos).normalize();
         const camDot = this.combatCandDirTmp.dot(this.combatCamFwdTmp);
 
+        const ptdx = pt.x - ctx.pos.x;
+        const ptdz = pt.z - ctx.pos.z;
+        const ptDist = Math.hypot(ptdx, ptdz);
+        const ptPlayerDot = ptDist > 1e-4 ? (ptdx * fwdX + ptdz * fwdZ) / ptDist : 1;
+
+        const isLowOrRagdoll = isRagdollLimp || isRagdollRecovering || pt.y < ctx.pos.y + 0.90;
         const inCamCone = camDot >= 0.72;
         const closeFallback =
           (dist <= 1.35 && playerDot >= 0.48 && camDot >= 0.45) ||
-          ((isRagdollRecovering || pt.y < ctx.pos.y + 1.15) &&
-            dist <= 1.65 &&
-            playerDot >= 0.36 &&
-            camDot >= 0.34);
+          (isLowOrRagdoll &&
+            Math.min(dist, ptDist) <= 1.95 &&
+            Math.max(playerDot, ptPlayerDot) >= 0.22 &&
+            camDot >= 0.08);
         if (!inCamCone && !closeFallback) continue;
 
         let partBias = 0;
@@ -174,7 +181,12 @@ export class TargetLockController {
       state.lockedTargetHeadWorld.copy(bestParts.HEAD);
       state.lockedTargetChestWorld.copy(bestParts.CHEST);
 
-      if (state.punchTimer > 0 && state.punchType === 'LOW_LEG_KICK') {
+      const isFloored =
+        bestParts.HEAD.y - ctx.pos.y < 0.78 && bestParts.CHEST.y - ctx.pos.y < 0.78;
+
+      if (isFloored) {
+        state.lockedTargetWorld.set(bestX, bestY, bestZ);
+      } else if (state.punchTimer > 0 && state.punchType === 'LOW_LEG_KICK') {
         state.lockedTargetWorld.copy(
           bestPart === 'R_LEG' ? bestParts.R_LEG : bestParts.L_LEG
         );

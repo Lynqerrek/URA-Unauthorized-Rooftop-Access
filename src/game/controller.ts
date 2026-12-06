@@ -949,6 +949,7 @@ export class SanAndreasController {
           combatTargetLower: this.combat.combatTargetLower,
           combatSlip: this.combat.attackModeActive ? this.combat.combatSlipDir : 0,
           sampleSurfaceHeight: this.sampleSurfaceAtFoot,
+          sampleKickObstacle: this.physics.sweepKickObstacle,
           updateDuffelPhysics: this.playerRig.updateDuffelPhysics,
         });
       }
