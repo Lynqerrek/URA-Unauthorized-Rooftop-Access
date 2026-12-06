@@ -292,6 +292,73 @@ export class ActiveHumanoidRagdoll {
     out.R_LEG.lerpVectors(this.ctx.bodies[SEG.R_THIGH].pos, this.ctx.bodies[SEG.R_SHIN].pos, 0.42);
   }
 
+  public sweepSphereAgainstBodies(
+    ox: number,
+    oy: number,
+    oz: number,
+    dx: number,
+    dy: number,
+    dz: number,
+    camRadius: number,
+    maxT: number,
+    out: { t: number; nx: number; ny: number; nz: number }
+  ): boolean {
+    const a = dx * dx + dy * dy + dz * dz;
+    if (a < 1e-9) return false;
+
+    let bestT = maxT;
+    let hit = false;
+
+    for (let i = 0; i < SEG_COUNT; i++) {
+      const seg = this.ctx.bodies[i];
+      const r = seg.radius + camRadius;
+      const fx = ox - seg.pos.x;
+      const fy = oy - seg.pos.y;
+      const fz = oz - seg.pos.z;
+      const bHalf = fx * dx + fy * dy + fz * dz;
+      const c = fx * fx + fy * fy + fz * fz - r * r;
+
+      if (c <= 0) {
+        if (bHalf < -1e-4 && 0 < bestT) {
+          const len = Math.sqrt(fx * fx + fy * fy + fz * fz);
+          bestT = 0;
+          hit = true;
+          out.t = 0;
+          if (len > 1e-5) {
+            out.nx = fx / len;
+            out.ny = fy / len;
+            out.nz = fz / len;
+          } else {
+            out.nx = 0;
+            out.ny = 1;
+            out.nz = 0;
+          }
+        }
+        continue;
+      }
+
+      if (bHalf >= 0) continue;
+      const disc = bHalf * bHalf - a * c;
+      if (disc < 0) continue;
+
+      const t = (-bHalf - Math.sqrt(disc)) / a;
+      if (t >= 0 && t < bestT) {
+        bestT = t;
+        hit = true;
+        const hx = fx + dx * t;
+        const hy = fy + dy * t;
+        const hz = fz + dz * t;
+        const invR = 1 / Math.max(1e-5, r);
+        out.t = t;
+        out.nx = hx * invR;
+        out.ny = hy * invR;
+        out.nz = hz * invR;
+      }
+    }
+
+    return hit;
+  }
+
   public isPinnedDown(): boolean {
     return this.ctx.pinnedByPlayerTimer > 0;
   }

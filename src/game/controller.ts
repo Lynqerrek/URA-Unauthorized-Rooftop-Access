@@ -10,6 +10,7 @@ import {
 import { AnimClipId, AnimClipSpec, getClipSpecById } from './locomotion/spec';
 import { MAX_STAMINA, MovementEngine } from './movement';
 import {
+  type CameraObstacleHit,
   normalizeAngle,
   PHYSICS_CONSTANTS,
   PhysicsEngine,
@@ -29,6 +30,20 @@ const _camTarget = new THREE.Vector3();
 const _camDesired = new THREE.Vector3();
 const _camRight = new THREE.Vector3();
 const _camForward = new THREE.Vector3();
+const _camPlayerAnchor = new THREE.Vector3();
+const _camShoulderEnd = new THREE.Vector3();
+const _camLookTarget = new THREE.Vector3();
+const _camSweepHit: CameraObstacleHit = {
+  hit: false,
+  t: 1,
+  pointX: 0,
+  pointY: 0,
+  pointZ: 0,
+  normalX: 0,
+  normalY: 1,
+  normalZ: 0,
+  isGround: false,
+};
 
 export class SanAndreasController {
   private container: HTMLElement;
@@ -76,8 +91,10 @@ export class SanAndreasController {
   private camCurrentPos = new THREE.Vector3(14, 2.5, 0);
   private camCurrentLook = new THREE.Vector3(10, 1.35, 0);
   private camCurrentFov = 62;
+  private camCurrentDist = 3.8;
+  private camSafeBoomDist = 3.8;
   private camHeightOffset = 1.68;
-  private camRightOffset = 0.94;
+  private camRightOffset = 0.34;
   private camImpactY = 0;
   private camImpactVel = 0;
   private lastMouseMoveTime = 0;
@@ -104,6 +121,11 @@ export class SanAndreasController {
     this.settings = { ...initialSettings };
     this.onTelemetry = onTelemetry;
     this.onContextStatus = onContextStatus;
+
+    this.camCurrentDist = this.settings.cameraDistance;
+    this.camSafeBoomDist = this.settings.cameraDistance;
+    const initZoomOutT = THREE.MathUtils.clamp((this.camCurrentDist - 1.35) / (6.8 - 1.35), 0, 1);
+    this.camRightOffset = 0.72 * Math.pow(1 - initZoomOutT, 1.25);
 
     this.initRendererAndScene();
     this.bindEvents();
@@ -168,7 +190,7 @@ export class SanAndreasController {
     this.scene.background = skyColor;
     this.scene.fog = new THREE.FogExp2(0xd7ba93, 0.0082);
 
-    this.camera = new THREE.PerspectiveCamera(62, width / height, 0.16, 280);
+    this.camera = new THREE.PerspectiveCamera(62, width / height, 0.12, 280);
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
@@ -388,7 +410,7 @@ export class SanAndreasController {
       if (this.pointerLocked || this.isDraggingLook || this.combat.attackModeHeld) {
         const sens = 0.0028;
         this.camYaw = normalizeAngle(this.camYaw - e.movementX * sens);
-        this.camPitch = THREE.MathUtils.clamp(this.camPitch + e.movementY * sens, -0.25, 1.08);
+        this.camPitch = THREE.MathUtils.clamp(this.camPitch + e.movementY * sens, -1.18, 1.15);
         this.lastMouseMoveTime = performance.now() / 1000;
       }
     };
@@ -486,6 +508,8 @@ export class SanAndreasController {
     this.movement.reset(this.settings, this.playerRagdoll);
     this.camYaw = -Math.PI / 2;
     this.camPitch = 0.24;
+    this.camCurrentDist = this.settings.cameraDistance;
+    this.camSafeBoomDist = this.settings.cameraDistance;
     this.camImpactY = 0;
     this.camImpactVel = 0;
     this.impactFxTimer = 0;
@@ -648,10 +672,12 @@ export class SanAndreasController {
 
     this.combat.updateCameraRecoil(dt);
 
-    const dist =
+    const targetDist =
       this.combat.attackModeActive && !this.lookBehind
         ? Math.max(1.25, this.settings.cameraDistance * 0.85)
         : this.settings.cameraDistance;
+    this.camCurrentDist = THREE.MathUtils.damp(this.camCurrentDist, targetDist, 14, dt);
+    const dist = this.camCurrentDist;
     const pitch = this.camPitch;
 
     _camForward.set(Math.sin(effectiveYaw), 0, Math.cos(effectiveYaw));
@@ -662,67 +688,89 @@ export class SanAndreasController {
       this.movement.visualStepOffsetY +
       this.camHeightOffset +
       this.camImpactY;
-    const shoulderWeight = this.ragdollEngine.playerState.onGround ? 0.35 : 1.0;
-    const desiredRightOffset =
-      THREE.MathUtils.clamp(0.48 + dist * 0.12, 0.58, 1.02) * shoulderWeight;
 
-    // Prevent right-shoulder offset from clipping through a wall right next to the player
+    // Zoomed IN -> stronger right-shoulder framing; zoomed OUT -> smoothly centered behind character
+    const zoomOutT = THREE.MathUtils.clamp((dist - 1.35) / (6.8 - 1.35), 0, 1);
+    const shoulderMax = this.combat.attackModeActive && !this.lookBehind ? 0.80 : 0.72;
+    const shoulderWeight = this.ragdollEngine.playerState.onGround ? 0.35 : 1.0;
+    const desiredRightOffset = shoulderMax * Math.pow(1 - zoomOutT, 1.25) * shoulderWeight;
+
+    // Sweep shoulder offset continuously against all walls, doors, dummies, and sweepers
+    _camPlayerAnchor.set(this.movement.pos.x, baseAnchorY, this.movement.pos.z);
+    _camShoulderEnd.set(
+      _camPlayerAnchor.x + _camRight.x * desiredRightOffset,
+      baseAnchorY,
+      _camPlayerAnchor.z + _camRight.z * desiredRightOffset
+    );
     let safeRightOffset = desiredRightOffset;
-    const shoulderSteps = 4;
-    for (let i = 1; i <= shoulderSteps; i++) {
-      const f = i / shoulderSteps;
-      const sx = this.movement.pos.x + _camRight.x * desiredRightOffset * f;
-      const sy = baseAnchorY;
-      const sz = this.movement.pos.z + _camRight.z * desiredRightOffset * f;
-      if (this.physics.isPointBlockedByCollider(sx, sy, sz, 0.18)) {
-        safeRightOffset = desiredRightOffset * Math.max(0, (i - 1) / shoulderSteps);
-        break;
+    if (Math.abs(desiredRightOffset) > 1e-4) {
+      this.physics.sweepCameraObstacle(_camPlayerAnchor, _camShoulderEnd, 0.16, _camSweepHit);
+      if (_camSweepHit.hit) {
+        safeRightOffset = desiredRightOffset * Math.max(0, _camSweepHit.t - 0.04);
       }
     }
-    this.camRightOffset = THREE.MathUtils.damp(this.camRightOffset, safeRightOffset, 18, dt);
+    if (safeRightOffset < this.camRightOffset) {
+      this.camRightOffset = safeRightOffset;
+    } else {
+      this.camRightOffset = THREE.MathUtils.damp(this.camRightOffset, safeRightOffset, 14, dt);
+    }
 
-    const horizDist = Math.cos(pitch) * dist;
-    const vertDist = Math.sin(pitch) * dist;
+    const cosP = Math.cos(pitch);
+    const boomBackX = -_camForward.x * cosP;
+    const boomBackY = Math.sin(pitch);
+    const boomBackZ = -_camForward.z * cosP;
 
     _camTarget.set(
-      this.movement.pos.x + _camRight.x * (this.camRightOffset * 0.86),
+      _camPlayerAnchor.x + _camRight.x * this.camRightOffset,
       baseAnchorY,
-      this.movement.pos.z + _camRight.z * (this.camRightOffset * 0.86)
+      _camPlayerAnchor.z + _camRight.z * this.camRightOffset
     );
 
     _camDesired.set(
-      this.movement.pos.x + _camRight.x * this.camRightOffset - _camForward.x * horizDist,
-      baseAnchorY + vertDist,
-      this.movement.pos.z + _camRight.z * this.camRightOffset - _camForward.z * horizDist
+      _camTarget.x + boomBackX * dist,
+      _camTarget.y + boomBackY * dist,
+      _camTarget.z + boomBackZ * dist
     );
 
-    const steps = 8;
-    let safeFrac = 1.0;
-    for (let i = 1; i <= steps; i++) {
-      const f = i / steps;
-      const sx = THREE.MathUtils.lerp(_camTarget.x, _camDesired.x, f);
-      const sy = THREE.MathUtils.lerp(_camTarget.y, _camDesired.y, f);
-      const sz = THREE.MathUtils.lerp(_camTarget.z, _camDesired.z, f);
-      const blocked = sy < 0.18 || this.physics.isPointBlockedByCollider(sx, sy, sz, 0.18);
-      if (blocked) {
-        safeFrac = Math.max(0.16, (i - 1) / steps);
-        break;
+    // Continuous sphere-swept boom collision against ALL geometry (colliders, doors, sweepers, dummies, ground)
+    this.physics.sweepCameraObstacle(_camTarget, _camDesired, 0.15, _camSweepHit);
+    let allowedBoomDist = dist;
+    if (_camSweepHit.hit) {
+      const hitDist = dist * _camSweepHit.t;
+      if (_camSweepHit.isGround) {
+        // When looking steeply up near the ground, keep enough radial clearance from the character
+        allowedBoomDist = Math.max(Math.min(dist, 0.56), hitDist);
+      } else {
+        allowedBoomDist = Math.max(0.16, hitDist - 0.02);
       }
     }
 
-    _camDesired.lerpVectors(_camTarget, _camDesired, safeFrac);
+    // Snap inward immediately on collision so camera never clips through swinging doors or corners;
+    // ease outward smoothly when unobstructed.
+    if (allowedBoomDist <= this.camSafeBoomDist) {
+      this.camSafeBoomDist = allowedBoomDist;
+    } else {
+      this.camSafeBoomDist = THREE.MathUtils.damp(this.camSafeBoomDist, allowedBoomDist, 10, dt);
+    }
 
-    const camSmooth = this.lookBehind ? 28 : 16;
-    this.camCurrentPos.x = THREE.MathUtils.damp(this.camCurrentPos.x, _camDesired.x, camSmooth, dt);
-    this.camCurrentPos.y = THREE.MathUtils.damp(this.camCurrentPos.y, _camDesired.y, camSmooth, dt);
-    this.camCurrentPos.z = THREE.MathUtils.damp(this.camCurrentPos.z, _camDesired.z, camSmooth, dt);
+    const safeDist = THREE.MathUtils.clamp(this.camSafeBoomDist, 0.14, dist);
 
-    this.camCurrentLook.x = THREE.MathUtils.damp(this.camCurrentLook.x, _camTarget.x, 22, dt);
-    this.camCurrentLook.y = THREE.MathUtils.damp(this.camCurrentLook.y, _camTarget.y, 22, dt);
-    this.camCurrentLook.z = THREE.MathUtils.damp(this.camCurrentLook.z, _camTarget.z, 22, dt);
+    // Place camera strictly along the exact (effectiveYaw, pitch) boom ray so colliding with
+    // doors or objects only pulls the camera closer and NEVER twists or rotates the view.
+    this.camCurrentLook.copy(_camTarget);
+    this.camCurrentPos.set(
+      _camTarget.x + boomBackX * safeDist,
+      _camTarget.y + boomBackY * safeDist,
+      _camTarget.z + boomBackZ * safeDist
+    );
 
     this.camera.position.copy(this.camCurrentPos);
-    this.camera.lookAt(this.camCurrentLook);
+    _camLookTarget.set(
+      this.camCurrentPos.x - boomBackX,
+      this.camCurrentPos.y - boomBackY,
+      this.camCurrentPos.z - boomBackZ
+    );
+    this.camera.lookAt(_camLookTarget);
     if (Math.abs(this.combat.camPunchRoll) > 1e-4) {
       this.camera.rotateZ(this.combat.camPunchRoll);
     }

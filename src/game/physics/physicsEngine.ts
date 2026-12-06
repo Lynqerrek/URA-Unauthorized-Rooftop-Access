@@ -5,6 +5,7 @@ import { CollisionResolver } from './collisionResolver';
 import { DoorPhysicsSolver } from './doorPhysics';
 import { DummyAndSweeperPhysics } from './dummyAndSweeperPhysics';
 import {
+  CameraObstacleHit,
   CharacterSweepParams,
   CharacterSweepResult,
   DoorBargeEvent,
@@ -80,6 +81,15 @@ export class PhysicsEngine {
   ): KickObstacleHit => {
     return this.queries.sweepKickObstacle(this.world, from, to, radius, floorIgnoreY, out);
   };
+
+  public sweepCameraObstacle(
+    from: THREE.Vector3,
+    to: THREE.Vector3,
+    radius: number,
+    out: CameraObstacleHit
+  ): CameraObstacleHit {
+    return this.queries.sweepCameraObstacle(this.world, from, to, radius, out);
+  }
 
   public resolveCeilingCollisions(pos: THREE.Vector3, vel: THREE.Vector3, height: number): void {
     this.collisions.resolveCeilingCollisions(this.world, pos, vel, height);

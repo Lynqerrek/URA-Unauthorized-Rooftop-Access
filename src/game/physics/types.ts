@@ -79,6 +79,18 @@ export interface KickObstacleHit {
   doorNormSign?: number;
 }
 
+export interface CameraObstacleHit {
+  hit: boolean;
+  t: number;
+  pointX: number;
+  pointY: number;
+  pointZ: number;
+  normalX: number;
+  normalY: number;
+  normalZ: number;
+  isGround: boolean;
+}
+
 export interface DoorCollisionOptions {
   allowPush?: boolean;
   allowHandPush?: boolean;
