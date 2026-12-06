@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { HitBodyPart, PunchStrikeType } from '../types';
 import { getGetUpVulnerability } from './getUpRecovery';
 import {
+  LimpEntryStyle,
   normalizeAngleRad,
   RagdollInternalContext,
   SEG,
@@ -149,8 +150,19 @@ export function applyLimpEntryImpulses(
   yaw: number,
   allowAutoGetUp: boolean,
   wallSlam = false,
-  diveTackle = false
+  diveTackle = false,
+  style: LimpEntryStyle = 'STANDARD',
+  obstacleRelTop = 1.0
 ): void {
+  const effectiveStyle: LimpEntryStyle =
+    style !== 'STANDARD'
+      ? style
+      : wallSlam
+      ? 'WALL_SLAM'
+      : diveTackle
+      ? 'DIVE_TACKLE'
+      : 'STANDARD';
+
   const len = Math.hypot(slipDirX, slipDirZ) || 1;
   const dx = slipDirX / len;
   const dz = slipDirZ / len;
@@ -158,7 +170,7 @@ export function applyLimpEntryImpulses(
   const sideZ = dx;
 
   const baseVx = THREE.MathUtils.clamp(fallVelX, -10.5, 10.5);
-  const baseVy = THREE.MathUtils.clamp(fallVelY, -55.0, 4.0);
+  const baseVy = THREE.MathUtils.clamp(fallVelY, -55.0, 6.5);
   const baseVz = THREE.MathUtils.clamp(fallVelZ, -10.5, 10.5);
 
   for (let i = 0; i < SEG_COUNT; i++) {
@@ -187,8 +199,108 @@ export function applyLimpEntryImpulses(
   const tipOppX = -dz;
   const tipOppZ = dx;
 
-  if (diveTackle) {
-    // GTA 5 mid-air NPC collision: keep forward travel momentum, shoulder-tuck & dive forward over legs
+  if (effectiveStyle === 'LOW_TRIP') {
+    // Railing / low wall / crate clip: lower legs & shins get blocked while chest, head & arms keep forward momentum over the rail
+    const railH = THREE.MathUtils.clamp((obstacleRelTop - 0.22) / 1.10, 0, 1);
+    const shinKeep = THREE.MathUtils.lerp(0.14, 0.04, railH);
+    const thighKeep = THREE.MathUtils.lerp(0.30, 0.10, railH);
+    const pelKeep = THREE.MathUtils.lerp(0.56, 0.24, railH);
+    const chestKeep = THREE.MathUtils.lerp(0.98, 0.84, railH);
+    const headKeep = THREE.MathUtils.lerp(1.04, 0.90, railH);
+
+    ctx.bodies[SEG.L_SHIN].vel.set(
+      baseVx * shinKeep - dx * 0.22,
+      Math.min(-0.35, baseVy * 0.25 - 0.45),
+      baseVz * shinKeep - dz * 0.22
+    );
+    ctx.bodies[SEG.R_SHIN].vel.set(
+      baseVx * shinKeep - dx * 0.22,
+      Math.min(-0.35, baseVy * 0.25 - 0.45),
+      baseVz * shinKeep - dz * 0.22
+    );
+    ctx.bodies[SEG.L_THIGH].vel.set(
+      baseVx * thighKeep,
+      Math.max(-0.45, baseVy * 0.35),
+      baseVz * thighKeep
+    );
+    ctx.bodies[SEG.R_THIGH].vel.set(
+      baseVx * thighKeep,
+      Math.max(-0.45, baseVy * 0.35),
+      baseVz * thighKeep
+    );
+    ctx.bodies[SEG.PELVIS].vel.set(
+      baseVx * pelKeep,
+      Math.max(0.28, baseVy * 0.42 + 0.52),
+      baseVz * pelKeep
+    );
+    ctx.bodies[SEG.CHEST].vel.set(
+      baseVx * chestKeep + dx * 0.48 + sideX * asymSign * 0.28,
+      Math.max(-0.5, baseVy * 0.55 + 0.55 + railH * 0.35),
+      baseVz * chestKeep + dz * 0.48 + sideZ * asymSign * 0.28
+    );
+    ctx.bodies[SEG.HEAD].vel.set(
+      baseVx * headKeep + dx * 0.65 + sideX * asymSign * 0.34,
+      Math.max(-0.4, baseVy * 0.52 + 0.45 + railH * 0.30),
+      baseVz * headKeep + dz * 0.65 + sideZ * asymSign * 0.34
+    );
+
+    const armVelX = baseVx * 0.94 + dx * 0.42;
+    const armVelY = Math.max(-0.4, baseVy * 0.52 + 0.42);
+    const armVelZ = baseVz * 0.94 + dz * 0.42;
+    ctx.bodies[SEG.L_UPPER_ARM].vel.set(armVelX + sideX * 0.28, armVelY, armVelZ + sideZ * 0.28);
+    ctx.bodies[SEG.L_FORE_ARM].vel.set(armVelX + sideX * 0.38, armVelY, armVelZ + sideZ * 0.38);
+    ctx.bodies[SEG.R_UPPER_ARM].vel.set(armVelX - sideX * 0.28, armVelY, armVelZ - sideZ * 0.28);
+    ctx.bodies[SEG.R_FORE_ARM].vel.set(armVelX - sideX * 0.38, armVelY, armVelZ - sideZ * 0.38);
+
+    const pitchSpin = 3.4 + railH * 1.6;
+    ctx.bodies[SEG.PELVIS].angVel.set(tipTowardX * (2.2 + railH * 1.3), asymSign * 1.05, tipTowardZ * (2.2 + railH * 1.3));
+    ctx.bodies[SEG.CHEST].angVel.set(tipTowardX * pitchSpin, asymSign * 1.65, tipTowardZ * pitchSpin);
+    ctx.bodies[SEG.HEAD].angVel.set(tipTowardX * 3.8, -asymSign * 1.15, tipTowardZ * 3.8);
+    ctx.bodies[SEG.L_UPPER_ARM].angVel.set(tipTowardX * 3.3, -1.1 * asymSign, tipTowardZ * 3.3);
+    ctx.bodies[SEG.R_UPPER_ARM].angVel.set(tipTowardX * 2.9, 1.1 * asymSign, tipTowardZ * 2.9);
+    ctx.bodies[SEG.L_THIGH].angVel.set(tipOppX * (asymSign > 0 ? 2.6 : 2.1), 0, tipOppZ * (asymSign > 0 ? 2.6 : 2.1));
+    ctx.bodies[SEG.R_THIGH].angVel.set(tipOppX * (asymSign > 0 ? 2.1 : 2.6), 0, tipOppZ * (asymSign > 0 ? 2.1 : 2.6));
+    ctx.bodies[SEG.L_SHIN].angVel.set(tipOppX * (3.2 + railH * 1.4), 0, tipOppZ * (3.2 + railH * 1.4));
+    ctx.bodies[SEG.R_SHIN].angVel.set(tipOppX * (2.8 + railH * 1.4), 0, tipOppZ * (2.8 + railH * 1.4));
+  } else if (effectiveStyle === 'UPPER_BONK') {
+    // Overhead beam / ceiling bonk: head & chest stop/snap back while pelvis & legs swing forward underneath
+    ctx.bodies[SEG.HEAD].vel.set(
+      -dx * 0.85 + sideX * asymSign * 0.30,
+      -0.90,
+      -dz * 0.85 + sideZ * asymSign * 0.30
+    );
+    ctx.bodies[SEG.CHEST].vel.set(
+      baseVx * 0.14 - dx * 0.65 + sideX * asymSign * 0.24,
+      -0.65,
+      baseVz * 0.14 - dz * 0.65 + sideZ * asymSign * 0.24
+    );
+    ctx.bodies[SEG.L_UPPER_ARM].vel.multiplyScalar(0.28);
+    ctx.bodies[SEG.L_FORE_ARM].vel.multiplyScalar(0.28);
+    ctx.bodies[SEG.R_UPPER_ARM].vel.multiplyScalar(0.28);
+    ctx.bodies[SEG.R_FORE_ARM].vel.multiplyScalar(0.28);
+
+    ctx.bodies[SEG.PELVIS].vel.set(
+      baseVx * 0.58 + dx * 0.22,
+      Math.min(0, baseVy * 0.45 - 0.15),
+      baseVz * 0.58 + dz * 0.22
+    );
+    for (const legIdx of [SEG.L_THIGH, SEG.R_THIGH, SEG.L_SHIN, SEG.R_SHIN]) {
+      ctx.bodies[legIdx].vel.set(
+        baseVx * 0.74 + dx * 0.35,
+        Math.min(0, baseVy * 0.40),
+        baseVz * 0.74 + dz * 0.35
+      );
+    }
+
+    ctx.bodies[SEG.HEAD].angVel.set(tipOppX * 4.0, -asymSign * 1.25, tipOppZ * 4.0);
+    ctx.bodies[SEG.CHEST].angVel.set(tipOppX * 2.9, asymSign * 1.4, tipOppZ * 2.9);
+    ctx.bodies[SEG.PELVIS].angVel.set(tipTowardX * 1.6, asymSign * 0.8, tipTowardZ * 1.6);
+    ctx.bodies[SEG.L_THIGH].angVel.set(tipTowardX * 2.6, 0, tipTowardZ * 2.6);
+    ctx.bodies[SEG.R_THIGH].angVel.set(tipTowardX * 2.2, 0, tipTowardZ * 2.2);
+    ctx.bodies[SEG.L_UPPER_ARM].angVel.set(tipOppX * 2.3, -1.0, tipOppZ * 2.3);
+    ctx.bodies[SEG.R_UPPER_ARM].angVel.set(tipOppX * 2.0, 1.0, tipOppZ * 2.0);
+  } else if (effectiveStyle === 'DIVE_TACKLE') {
+    // GTA 5 mid-air NPC / open-door collision: keep forward travel momentum, shoulder-tuck & dive forward over legs
     ctx.bodies[SEG.CHEST].vel.x += dx * 0.62 + sideX * asymSign * 0.35;
     ctx.bodies[SEG.CHEST].vel.z += dz * 0.62 + sideZ * asymSign * 0.35;
     ctx.bodies[SEG.HEAD].vel.x += dx * 0.72 + sideX * asymSign * 0.42;
@@ -202,28 +314,38 @@ export function applyLimpEntryImpulses(
     ctx.bodies[SEG.R_THIGH].angVel.set(tipOppX * (asymSign > 0 ? 1.85 : 2.45), 0, tipOppZ * (asymSign > 0 ? 1.85 : 2.45));
     ctx.bodies[SEG.L_SHIN].angVel.set(tipTowardX * 3.15, 0, tipTowardZ * 3.15);
     ctx.bodies[SEG.R_SHIN].angVel.set(tipTowardX * 2.65, 0, tipTowardZ * 2.65);
-  } else if (wallSlam) {
-    // GTA 5 wall-slam crumple: minimal backward rebound off wall, knees buckle straight down & torso/head absorb shock
-    ctx.bodies[SEG.PELVIS].vel.set(baseVx * 0.45, -0.55, baseVz * 0.45);
+  } else if (effectiveStyle === 'WALL_SLAM') {
+    // GTA 5 wall-slam crumple: minimal backward rebound, preserves tangential scrape & shoulder twist, knees buckle down
+    const tanSign = (baseVx * sideX + baseVz * sideZ) >= 0 ? 1 : -1;
+    const tanSpd = Math.hypot(baseVx - (baseVx * dx + baseVz * dz) * dx, baseVz - (baseVx * dx + baseVz * dz) * dz);
+    const twistSign = tanSpd > 0.6 ? tanSign : asymSign;
+    const upperVert = baseVy > 0.4 ? Math.min(1.4, baseVy * 0.45) : -0.18;
+
+    ctx.bodies[SEG.PELVIS].vel.set(baseVx * 0.65, Math.min(-0.35, baseVy * 0.35 - 0.35), baseVz * 0.65);
     ctx.bodies[SEG.CHEST].vel.set(
-      baseVx * 0.65 + dx * 0.38 + sideX * asymSign * 0.24,
-      -0.28,
-      baseVz * 0.65 + dz * 0.38 + sideZ * asymSign * 0.24
+      baseVx * 0.82 + dx * 0.22 + sideX * twistSign * 0.24,
+      upperVert,
+      baseVz * 0.82 + dz * 0.22 + sideZ * twistSign * 0.24
     );
     ctx.bodies[SEG.HEAD].vel.set(
-      baseVx * 0.72 + dx * 0.56 + sideX * asymSign * 0.30,
-      -0.15,
-      baseVz * 0.72 + dz * 0.56 + sideZ * asymSign * 0.30
+      baseVx * 0.88 + dx * 0.36 + sideX * twistSign * 0.30,
+      upperVert + 0.12,
+      baseVz * 0.88 + dz * 0.36 + sideZ * twistSign * 0.30
     );
-    ctx.bodies[SEG.PELVIS].angVel.set(tipOppX * 0.85, asymSign * 0.9, tipOppZ * 0.85);
-    ctx.bodies[SEG.CHEST].angVel.set(tipTowardX * 2.15, asymSign * 1.45, tipTowardZ * 2.15);
-    ctx.bodies[SEG.HEAD].angVel.set(tipTowardX * 3.65, -asymSign * 1.25, tipTowardZ * 3.65);
+    ctx.bodies[SEG.L_THIGH].vel.y = Math.min(-0.45, baseVy * 0.35 - 0.45);
+    ctx.bodies[SEG.R_THIGH].vel.y = Math.min(-0.45, baseVy * 0.35 - 0.45);
+    ctx.bodies[SEG.L_SHIN].vel.y = Math.min(-0.55, baseVy * 0.35 - 0.55);
+    ctx.bodies[SEG.R_SHIN].vel.y = Math.min(-0.55, baseVy * 0.35 - 0.55);
+
+    ctx.bodies[SEG.PELVIS].angVel.set(tipOppX * 0.95, twistSign * 1.15, tipOppZ * 0.95);
+    ctx.bodies[SEG.CHEST].angVel.set(tipTowardX * 2.15, twistSign * (1.85 + Math.min(1.5, tanSpd * 0.45)), tipTowardZ * 2.15);
+    ctx.bodies[SEG.HEAD].angVel.set(tipTowardX * 3.45, -twistSign * 1.35, tipTowardZ * 3.45);
     ctx.bodies[SEG.L_THIGH].angVel.set(tipTowardX * (asymSign > 0 ? 2.4 : 1.7), 0, tipTowardZ * (asymSign > 0 ? 2.4 : 1.7));
     ctx.bodies[SEG.R_THIGH].angVel.set(tipTowardX * (asymSign > 0 ? 1.7 : 2.4), 0, tipTowardZ * (asymSign > 0 ? 1.7 : 2.4));
-    ctx.bodies[SEG.L_SHIN].angVel.set(tipOppX * 3.8, 0, tipOppZ * 3.8);
-    ctx.bodies[SEG.R_SHIN].angVel.set(tipOppX * 3.4, 0, tipOppZ * 3.4);
-    ctx.bodies[SEG.L_UPPER_ARM].angVel.set(tipTowardX * 2.4, -0.85 * asymSign, tipTowardZ * 2.4);
-    ctx.bodies[SEG.R_UPPER_ARM].angVel.set(tipTowardX * 1.95, 0.85 * asymSign, tipTowardZ * 1.95);
+    ctx.bodies[SEG.L_SHIN].angVel.set(tipOppX * 3.6, 0, tipOppZ * 3.6);
+    ctx.bodies[SEG.R_SHIN].angVel.set(tipOppX * 3.2, 0, tipOppZ * 3.2);
+    ctx.bodies[SEG.L_UPPER_ARM].angVel.set(tipTowardX * 2.3, -0.85 * twistSign, tipTowardZ * 2.3);
+    ctx.bodies[SEG.R_UPPER_ARM].angVel.set(tipTowardX * 1.9, 0.85 * twistSign, tipTowardZ * 1.9);
   } else if (nearFloor) {
     // Floor-impact stumble fold with organic asymmetry
     ctx.bodies[SEG.PELVIS].vel.y = Math.max(-3.5, baseVy * 0.25);
@@ -248,19 +370,27 @@ export function applyLimpEntryImpulses(
     ctx.bodies[SEG.R_THIGH].angVel.set(tipOppX * 0.95, -0.25, tipOppZ * 0.95);
   }
 
+  const keepAirborne = effectiveStyle !== 'STANDARD';
   ctx.mode = 'LIMP';
   ctx.allowAutoGetUp = allowAutoGetUp;
   ctx.limpTimer = 0;
   ctx.limpSettleTimer = 0;
-  ctx.limpAirTime = nearFloor && !diveTackle ? 0 : 0.15;
+  ctx.limpAirTime = nearFloor && !keepAirborne ? 0 : 0.16;
   ctx.anyGroundTouched =
-    ctx.bodies[SEG.PELVIS].pos.y - pelFloor < 1.08 && !wallSlam && !diveTackle;
-  ctx.impactStunTimer = wallSlam ? 0.36 : diveTackle ? 0.20 : nearFloor ? 0.5 : 0;
+    ctx.bodies[SEG.PELVIS].pos.y - pelFloor < 1.08 && !keepAirborne;
+  ctx.impactStunTimer =
+    effectiveStyle === 'WALL_SLAM'
+      ? 0.34
+      : effectiveStyle === 'LOW_TRIP' || effectiveStyle === 'UPPER_BONK' || effectiveStyle === 'DIVE_TACKLE'
+      ? 0.20
+      : nearFloor
+      ? 0.5
+      : 0;
   ctx.postStunTimer = 0;
   ctx.getUpTimer = 0;
   ctx.getUpFinishedFlag = false;
   ctx.impactPeakSpeed = 0;
-  ctx.airbornePeakSpeed = nearFloor && !diveTackle ? 0 : Math.max(0, -baseVy);
+  ctx.airbornePeakSpeed = nearFloor && !keepAirborne ? 0 : Math.max(0, -baseVy);
   ctx.flailSeed = (Math.abs(yaw) * 3.7 + Math.abs(baseVx - baseVz)) % (Math.PI * 2);
   ctx.currentYaw = yaw;
   ctx.lastGroundCheckY = pelFloor;

@@ -6,6 +6,7 @@ export {
   type ActiveRagdollOptions,
   type BaseGroundHeightSampler,
   type GroundHeightSampler,
+  type LimpEntryStyle,
   type PlayerRagdollState,
   type PlayerRagdollStepCallbacks,
   type PlayerRagdollStepResult,

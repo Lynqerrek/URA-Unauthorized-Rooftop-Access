@@ -5,6 +5,7 @@ import { ActiveHumanoidRagdoll } from './activeHumanoidRagdoll';
 import {
   ActiveRagdollOptions,
   GroundHeightSampler,
+  LimpEntryStyle,
   normalizeAngleRad,
   PlayerRagdollState,
   PlayerRagdollStepCallbacks,
@@ -107,7 +108,9 @@ export class RagdollEngine {
     wasted: boolean,
     damageAlreadyApplied: boolean,
     wallSlam = false,
-    diveTackle = false
+    diveTackle = false,
+    style: LimpEntryStyle = 'STANDARD',
+    obstacleRelTop = 1.0
   ): void {
     const len = Math.hypot(dirX, dirZ);
     const nx = len > 1e-4 ? dirX / len : Math.sin(currentRotation);
@@ -139,7 +142,9 @@ export class RagdollEngine {
       currentRotation,
       !wasted,
       wallSlam,
-      diveTackle
+      diveTackle,
+      style,
+      obstacleRelTop
     );
   }
 

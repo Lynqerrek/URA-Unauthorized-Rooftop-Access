@@ -10,6 +10,12 @@ import {
 export type GroundHeightSampler = (x: number, z: number, refY: number) => number;
 export type BaseGroundHeightSampler = (x: number, z: number) => number;
 export type ActiveRagdollMode = 'CALM' | 'ACTIVE_STAND' | 'REACTION' | 'LIMP' | 'GET_UP';
+export type LimpEntryStyle =
+  | 'STANDARD'
+  | 'WALL_SLAM'
+  | 'DIVE_TACKLE'
+  | 'LOW_TRIP'
+  | 'UPPER_BONK';
 
 export const RAGDOLL_RECOVER_DURATION = 1.95;
 

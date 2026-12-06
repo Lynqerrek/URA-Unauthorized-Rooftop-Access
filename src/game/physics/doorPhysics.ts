@@ -305,6 +305,7 @@ export class DoorPhysicsSolver {
         const pen = minDist - dist;
         const preInward = -(preVx * nx + preVz * nz);
 
+        let doorSwung = false;
         const pushAlongNorm = -(nx * normX + nz * normZ);
         const leverage = Math.max(0.28, r);
         if (allowPush && r > 0.12 && Math.abs(pushAlongNorm) > 0.2) {
@@ -316,6 +317,7 @@ export class DoorPhysicsSolver {
             door.maxAngle
           );
           const actualStep = nextAngle - prevAngle;
+          doorSwung = Math.abs(actualStep) > 1e-4;
           door.angle = nextAngle;
           door.pivot.rotation.y = door.angle;
 
@@ -364,14 +366,19 @@ export class DoorPhysicsSolver {
           }
         }
 
+        const doorBlocked = !doorSwung || (dist2 < minDist && r2 <= 0.20);
+        const minDoorAirSpd = doorBlocked ? 2.25 : 2.95;
         if (
           opts.airBangEligible &&
           airBangOut &&
-          preInward >= 2.25 &&
+          preInward >= minDoorAirSpd &&
           (!airBangOut.hit || preInward > airBangOut.inwardSpeed)
         ) {
           airBangOut.hit = true;
           airBangOut.kind = 'door';
+          airBangOut.doorBlocked = doorBlocked;
+          airBangOut.obstacleRelTop = door.baseY + door.height - pos.y;
+          airBangOut.obstacleRelBot = door.baseY - pos.y;
           airBangOut.nx = nx2;
           airBangOut.ny = 0;
           airBangOut.nz = nz2;

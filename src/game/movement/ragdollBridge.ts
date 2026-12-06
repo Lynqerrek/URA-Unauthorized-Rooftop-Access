@@ -3,7 +3,7 @@ import { CombatEngine } from '../combat';
 import { AirBangHit, PHYSICS_CONSTANTS, PhysicsEngine } from '../physics';
 import { AnimRuntimeState } from '../playerAnims';
 import { PlayerRig } from '../playerModel';
-import { ActiveHumanoidRagdoll, RagdollEngine } from '../ragdoll';
+import { ActiveHumanoidRagdoll, LimpEntryStyle, RagdollEngine } from '../ragdoll';
 import { MovementState } from '../types';
 import { StaminaSprintController } from './staminaSprint';
 import { MovementRuntimeState, MovementStepContext } from './types';
@@ -33,7 +33,9 @@ export class RagdollBridgeController {
     fallVelZ = state.vel.z,
     damageAlreadyApplied = false,
     wallSlam = false,
-    diveTackle = false
+    diveTackle = false,
+    limpStyle: LimpEntryStyle = 'STANDARD',
+    obstacleRelTop = 1.0
   ): void {
     ragdollEngine.startPlayerFall(
       playerRagdoll,
@@ -48,7 +50,9 @@ export class RagdollBridgeController {
       state.wasted,
       damageAlreadyApplied,
       wallSlam,
-      diveTackle
+      diveTackle,
+      limpStyle,
+      obstacleRelTop
     );
 
     state.grounded = false;
@@ -195,8 +199,16 @@ export class RagdollBridgeController {
     onSpawnImpactFx(hit.contactX, hit.contactY, hit.contactZ, hitStrength * 0.88);
     onCameraImpactVel(-(2.2 + hitStrength * 1.7));
 
-    // Only high-speed non-dummy impacts graze minor non-lethal HP; jumping at dummies deals 0 self-damage
-    if (hit.kind !== 'dummy' && hit.inwardSpeed >= 4.8) {
+    const relTop = hit.obstacleRelTop ?? 1.8;
+    const relBot = hit.obstacleRelBot ?? 0;
+    const isLowObstacleTrip =
+      hit.kind === 'wall' && relTop >= 0.22 && relTop <= 1.32 && relBot < 0.85;
+    const isOverheadBonk =
+      hit.kind === 'ceiling' || (hit.kind === 'wall' && relBot >= 1.0);
+    const isOpenDoorDive = hit.kind === 'door' && !hit.doorBlocked;
+
+    // Only high-speed full wall/door/overhead impacts graze minor non-lethal HP; railings & dummies deal 0 self-damage
+    if (hit.kind !== 'dummy' && !isLowObstacleTrip && !isOpenDoorDive && hit.inwardSpeed >= 4.8) {
       const dmg = Math.min(Math.max(0, state.health - 25), Math.round(3 + hitStrength * 5));
       state.health = Math.max(Math.min(state.health, 25), state.health - dmg);
       if (dmg > 0) {
@@ -205,6 +217,13 @@ export class RagdollBridgeController {
       }
     }
 
+    const preSpd = Math.hypot(hit.preVx, hit.preVz);
+    const fwdX = preSpd > 0.2 ? hit.preVx / preSpd : -nx;
+    const fwdZ = preSpd > 0.2 ? hit.preVz / preSpd : -nz;
+    const vn = hit.preVx * nx + hit.preVz * nz;
+    const tanX = hit.preVx - vn * nx;
+    const tanZ = hit.preVz - vn * nz;
+
     let dirX = nx;
     let dirZ = nz;
     let fallVelX: number;
@@ -212,22 +231,38 @@ export class RagdollBridgeController {
     let fallVelZ: number;
     let isWallSlamPose = false;
     let isDiveTackle = false;
+    let limpStyle: LimpEntryStyle = 'STANDARD';
 
-    if (hit.kind === 'ceiling') {
-      fallVelX = hit.preVx * 0.72;
-      fallVelY = -Math.max(1.1, hit.preVy * 0.34);
-      fallVelZ = hit.preVz * 0.72;
-    } else if (hit.kind === 'dummy') {
-      const preSpd = Math.hypot(hit.preVx, hit.preVz);
-      const fwdX = preSpd > 0.2 ? hit.preVx / preSpd : -nx;
-      const fwdZ = preSpd > 0.2 ? hit.preVz / preSpd : -nz;
-      const vn = hit.preVx * nx + hit.preVz * nz;
-      const tanX = hit.preVx - vn * nx;
-      const tanZ = hit.preVz - vn * nz;
-
+    if (isOverheadBonk) {
+      // Overhead beam / ceiling lintel: upper body gets checked while legs swing forward underneath
+      dirX = fwdX;
+      dirZ = fwdZ;
+      limpStyle = 'UPPER_BONK';
+      fallVelX = hit.preVx;
+      fallVelY = hit.kind === 'ceiling' ? -Math.max(0.9, hit.preVy * 0.28) : hit.preVy * 0.35;
+      fallVelZ = hit.preVz;
+    } else if (isLowObstacleTrip) {
+      // Railing / low wall / crate clip: lower legs stop at the railing while upper body keeps moving over it
+      dirX = fwdX;
+      dirZ = fwdZ;
+      limpStyle = 'LOW_TRIP';
+      fallVelX = hit.preVx;
+      fallVelY = hit.preVy;
+      fallVelZ = hit.preVz;
+    } else if (isOpenDoorDive) {
+      // Bursting through a free-swinging door in mid-air: follow through forward instead of bouncing back
       dirX = fwdX;
       dirZ = fwdZ;
       isDiveTackle = true;
+      limpStyle = 'DIVE_TACKLE';
+      fallVelX = hit.preVx * 0.58 + tanX * 0.24;
+      fallVelZ = hit.preVz * 0.58 + tanZ * 0.24;
+      fallVelY = hit.preVy > 0 ? hit.preVy * 0.55 : Math.max(-5.5, hit.preVy * 0.85);
+    } else if (hit.kind === 'dummy') {
+      dirX = fwdX;
+      dirZ = fwdZ;
+      isDiveTackle = true;
+      limpStyle = 'DIVE_TACKLE';
 
       if (hit.dummyKind === 'post') {
         // Glancing slide around floor-anchored padded post while keeping forward travel
@@ -243,20 +278,19 @@ export class RagdollBridgeController {
           hit.preVy > 0 ? hit.preVy * 0.62 : Math.max(-5.5, hit.preVy * 0.85);
       }
     } else {
-      const vn = hit.preVx * nx + hit.preVz * nz;
-      const tanX = hit.preVx - vn * nx;
-      const tanZ = hit.preVz - vn * nz;
-      const rebound = THREE.MathUtils.clamp(-vn * 0.26 + 0.35, 0.35, 1.35);
-      fallVelX = nx * rebound + tanX * 0.56;
-      fallVelZ = nz * rebound + tanZ * 0.56;
+      // Tall solid wall or jammed door: low rebound + tangential scrape + knee-buckling wall crumple
+      const rebound = THREE.MathUtils.clamp(-vn * 0.14 + 0.16, 0.14, 0.48);
+      fallVelX = nx * rebound + tanX * 0.72;
+      fallVelZ = nz * rebound + tanZ * 0.72;
       fallVelY =
         hit.preVy > 0
-          ? hit.preVy * 0.30 - 0.25
-          : Math.max(-5.8, hit.preVy * 0.85 - 0.25);
+          ? hit.preVy * 0.42
+          : Math.max(-5.8, hit.preVy * 0.85 - 0.20);
 
-      isWallSlamPose = hit.kind === 'wall' && hit.inwardSpeed >= 4.4;
-      state.pos.x += nx * 0.03;
-      state.pos.z += nz * 0.03;
+      isWallSlamPose = true;
+      limpStyle = 'WALL_SLAM';
+      state.pos.x += nx * 0.02;
+      state.pos.z += nz * 0.02;
     }
 
     this.startFallRagdoll(
@@ -271,7 +305,9 @@ export class RagdollBridgeController {
       fallVelZ,
       false,
       isWallSlamPose,
-      isDiveTackle
+      isDiveTackle,
+      limpStyle,
+      relTop
     );
   }
 

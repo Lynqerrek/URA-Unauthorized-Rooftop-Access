@@ -34,6 +34,7 @@ import {
   BaseGroundHeightSampler,
   createRagdollContext,
   GroundHeightSampler,
+  LimpEntryStyle,
   RagdollInternalContext,
   SEG,
   SEG_COUNT,
@@ -194,7 +195,9 @@ export class ActiveHumanoidRagdoll {
     yaw: number,
     allowAutoGetUp: boolean,
     wallSlam = false,
-    diveTackle = false
+    diveTackle = false,
+    style: LimpEntryStyle = 'STANDARD',
+    obstacleRelTop = 1.0
   ): void {
     snapshotLiveRigToBodies(this.ctx);
     applyLimpEntryImpulses(
@@ -207,7 +210,9 @@ export class ActiveHumanoidRagdoll {
       yaw,
       allowAutoGetUp,
       wallSlam,
-      diveTackle
+      diveTackle,
+      style,
+      obstacleRelTop
     );
     cacheNearbyColliders(this.ctx);
     syncBonesToRigFn(this.ctx);
