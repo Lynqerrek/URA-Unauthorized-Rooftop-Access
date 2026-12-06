@@ -6,9 +6,9 @@ import { LadderPoseInfo } from '../playerAnims';
 import { RagdollEngine } from '../ragdoll';
 import { ControllerSettings, LadderVolume } from '../types';
 import { StaminaSprintController } from './staminaSprint';
-import { LADDER_JUMP_STAMINA_COST, MAX_STAMINA, MovementRuntimeState, MovementStepContext } from './types';
+import { LADDER_JUMP_STAMINA_COST, MovementRuntimeState, MovementStepContext } from './types';
 
-const { STEP_UP_MAX_AIR } = PHYSICS_CONSTANTS;
+const { STEP_UP_MAX_AIR, PLAYER_SPRINT_THRESHOLD } = PHYSICS_CONSTANTS;
 
 /**
  * Handles watchtower ladder proximity checks, Space-to-mount (bottom/mid/top deck),
@@ -286,10 +286,8 @@ export class LadderController {
 
     combat.cancel();
     const ladder = state.activeLadder;
-    const physClimbMult = getPhysiqueModifiers(
-      ctx.settings.muscle,
-      ctx.settings.fat
-    ).climbSpeedMult;
+    const phys = getPhysiqueModifiers(ctx.settings.muscle, ctx.settings.fat);
+    const physClimbMult = phys.climbSpeedMult;
     const staminaClimbFactor = this.staminaSprint.getStaminaClimbSpeedFactor(state, ctx.settings);
     const ladderClimbMult = physClimbMult * staminaClimbFactor;
     const yawDiff = shortestAngleDiff(state.currentRotation, ladder.facingYaw);
@@ -297,6 +295,7 @@ export class LadderController {
 
     if (state.ladderMountTimer > 0) {
       state.ladderSliding = false;
+      this.staminaSprint.decaySprintMeter(state, dt * 50.0, false);
       const mountRate = state.ladderAirCatch
         ? physClimbMult * (0.45 + 0.55 * staminaClimbFactor)
         : ladderClimbMult;
@@ -419,6 +418,7 @@ export class LadderController {
 
     if (state.ladderExitTimer > 0) {
       state.ladderSliding = false;
+      this.staminaSprint.decaySprintMeter(state, dt * 50.0, false);
       state.ladderExitTimer = Math.max(0, state.ladderExitTimer - dt * ladderClimbMult);
       const exitP = THREE.MathUtils.clamp(
         1 - state.ladderExitTimer / state.ladderExitDuration,
@@ -449,14 +449,6 @@ export class LadderController {
     const climbUp = ctx.keys.has('KeyW') || ctx.keys.has('ArrowUp');
     const climbDown = ctx.keys.has('KeyS') || ctx.keys.has('ArrowDown');
     const climbDir = (climbUp ? 1 : 0) - (climbDown ? 1 : 0);
-    const isSliding = climbDir < 0 && state.sprintHeld;
-    state.ladderSliding = isSliding;
-
-    const outDist = isSliding ? 0.38 : 0.34;
-    const targetX = ladder.rungX + ladder.outX * outDist;
-    const targetZ = ladder.rungZ + ladder.outZ * outDist;
-    state.pos.x = THREE.MathUtils.damp(state.pos.x, targetX, 16, dt);
-    state.pos.z = THREE.MathUtils.damp(state.pos.z, targetZ, 16, dt);
 
     if (state.jumpQueued) {
       state.jumpQueued = false;
@@ -499,10 +491,33 @@ export class LadderController {
     }
     state.spaceMountQueued = false;
 
-    if (climbDir === 0) {
-      state.stamina = Math.min(MAX_STAMINA, state.stamina + 14.0 * dt);
-    }
-    const speedUp = (state.sprintHeld ? 2.15 : 1.52) * ladderClimbMult;
+    this.staminaSprint.stepLadderSprintMeter(state, climbDir, dt * 50.0);
+
+    const isSliding = climbDir < 0 && state.sprintMeter > 0;
+    state.ladderSliding = isSliding;
+
+    const outDist = isSliding ? 0.38 : 0.34;
+    const targetX = ladder.rungX + ladder.outX * outDist;
+    const targetZ = ladder.rungZ + ladder.outZ * outDist;
+    state.pos.x = THREE.MathUtils.damp(state.pos.x, targetX, 16, dt);
+    state.pos.z = THREE.MathUtils.damp(state.pos.z, targetZ, 16, dt);
+
+    this.staminaSprint.stepLadderStamina(state, {
+      climbDir,
+      staminaDrainMult: phys.staminaDrainMult,
+      infiniteStamina: ctx.settings.infiniteStamina,
+      dt,
+    });
+    const sprintHoldT = THREE.MathUtils.clamp(
+      state.sprintMeter / PLAYER_SPRINT_THRESHOLD,
+      0,
+      1
+    );
+    const sprintTapExtra = Math.max(0, state.sprintMeter / PLAYER_SPRINT_THRESHOLD - 1.0);
+    const speedUp =
+      THREE.MathUtils.lerp(1.52, 2.15, sprintHoldT) *
+      (1.0 + 0.24 * sprintTapExtra) *
+      ladderClimbMult;
     const speedDown = isSliding
       ? 6.4 * Math.max(0.88, physClimbMult)
       : 1.78 * ladderClimbMult;

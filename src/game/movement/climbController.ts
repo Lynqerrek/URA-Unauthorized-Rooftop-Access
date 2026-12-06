@@ -350,6 +350,7 @@ export class ClimbController {
     if (state.climbTimer <= 0) return false;
 
     combat.cancel();
+    this.staminaSprint.decaySprintMeter(state, dt * 50.0, false);
     const prevX = state.pos.x;
     const prevY = state.pos.y;
     const prevZ = state.pos.z;

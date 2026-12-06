@@ -80,14 +80,113 @@ export class StaminaSprintController {
     return 0.55 - 0.35 * Math.pow(lowT, 1.25);
   }
 
-  public handleSprintPressed(state: MovementRuntimeState, keys: ReadonlySet<string>): void {
+  public handleSprintPressed(
+    state: MovementRuntimeState,
+    keys: ReadonlySet<string>,
+    combat?: CombatEngine,
+    ragdollActive = false
+  ): void {
     state.sprintHeld = true;
     if (
-      state.exhaustedTimer <= 0 &&
+      state.wasted ||
+      state.exhaustedTimer > 0 ||
+      ragdollActive ||
+      state.wallSlamTimer > 0 ||
+      state.landHardTimer > 0 ||
+      state.climbTimer > 0 ||
+      state.jumpLaunchPending
+    ) {
+      return;
+    }
+
+    if (state.activeLadder) {
+      if (state.ladderMountTimer > 0 || state.ladderExitTimer > 0) {
+        return;
+      }
+      const climbUp = keys.has('KeyW') || keys.has('ArrowUp');
+      const climbDown = keys.has('KeyS') || keys.has('ArrowDown');
+      if (climbUp !== climbDown) {
+        state.sprintMeter = Math.min(10.0, state.sprintMeter + 4.0);
+      }
+      return;
+    }
+
+    if (
+      state.grounded &&
+      !state.crouching &&
+      (!combat || (!combat.attackModeActive && combat.punchTimer <= 0)) &&
       !isBackwardInputHeld(keys) &&
       state.lastResolvedSpeed >= 1.2
     ) {
       state.sprintMeter = Math.min(10.0, state.sprintMeter + 4.0);
+    }
+  }
+
+  public decaySprintMeter(
+    state: MovementRuntimeState,
+    timeStep: number,
+    fastDecay = false
+  ): void {
+    const decayRate = fastDecay ? 0.34 : 0.14;
+    state.sprintMeter = Math.max(0.0, state.sprintMeter - decayRate * timeStep);
+  }
+
+  public stepLadderSprintMeter(
+    state: MovementRuntimeState,
+    climbDir: number,
+    timeStep: number
+  ): void {
+    if (climbDir !== 0 && state.sprintHeld && state.exhaustedTimer <= 0) {
+      if (state.sprintMeter < PLAYER_SPRINT_THRESHOLD) {
+        state.sprintMeter = Math.min(
+          PLAYER_SPRINT_THRESHOLD,
+          state.sprintMeter + 0.22 * timeStep
+        );
+      } else {
+        state.sprintMeter = Math.max(
+          PLAYER_SPRINT_THRESHOLD,
+          state.sprintMeter - 0.08 * timeStep
+        );
+      }
+    } else {
+      this.decaySprintMeter(state, timeStep, false);
+    }
+  }
+
+  private applySprintStaminaDrain(
+    state: MovementRuntimeState,
+    staminaDrainMult: number,
+    dt: number
+  ): void {
+    const tapExtra = Math.max(0, state.sprintMeter / PLAYER_SPRINT_THRESHOLD - 1.0);
+    const drain = (31.25 + tapExtra * 16.25) * staminaDrainMult;
+    state.stamina = Math.max(0, state.stamina - drain * dt);
+    if (state.stamina <= 0.1) {
+      state.exhaustedTimer = 2.4;
+      state.sprintMeter = 0;
+    }
+  }
+
+  public stepLadderStamina(
+    state: MovementRuntimeState,
+    params: {
+      climbDir: number;
+      staminaDrainMult: number;
+      infiniteStamina: boolean;
+      dt: number;
+    }
+  ): void {
+    const { climbDir, staminaDrainMult, infiniteStamina, dt } = params;
+    if (climbDir === 0) {
+      state.stamina = Math.min(MAX_STAMINA, state.stamina + 14.0 * dt);
+      return;
+    }
+
+    const isLadderSprintActive =
+      state.exhaustedTimer <= 0 && (state.sprintHeld || state.sprintMeter >= 1.0);
+
+    if (isLadderSprintActive && !infiniteStamina) {
+      this.applySprintStaminaDrain(state, staminaDrainMult, dt);
     }
   }
 
@@ -163,8 +262,7 @@ export class StaminaSprintController {
         );
       }
     } else {
-      const decayRate = movingBackward || blockedAgainstWall ? 0.34 : 0.14;
-      state.sprintMeter = Math.max(0.0, state.sprintMeter - decayRate * timeStep);
+      this.decaySprintMeter(state, timeStep, movingBackward || blockedAgainstWall);
     }
 
     const isSprintingActive =
@@ -172,13 +270,7 @@ export class StaminaSprintController {
     const hasSprintSpeed = state.lastResolvedSpeed >= 2.2;
 
     if (isSprintingActive && hasSprintSpeed && !infiniteStamina) {
-      const tapExtra = Math.max(0, state.sprintMeter / 5.0 - 1.0);
-      const drain = (31.25 + tapExtra * 16.25) * staminaDrainMult;
-      state.stamina = Math.max(0, state.stamina - drain * dt);
-      if (state.stamina <= 0.1) {
-        state.exhaustedTimer = 2.4;
-        state.sprintMeter = 0;
-      }
+      this.applySprintStaminaDrain(state, staminaDrainMult, dt);
     } else if (
       state.grounded &&
       combat.punchTimer <= 0 &&

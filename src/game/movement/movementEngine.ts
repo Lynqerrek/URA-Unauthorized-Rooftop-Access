@@ -321,7 +321,12 @@ export class MovementEngine implements MovementRuntimeState {
     }
 
     if (isSprintControlCode(code, settings)) {
-      this.staminaSprint.handleSprintPressed(this, keys);
+      this.staminaSprint.handleSprintPressed(
+        this,
+        keys,
+        this.combat,
+        this.ragdollEngine.playerState.active
+      );
     }
 
     if (code === 'Space') {
