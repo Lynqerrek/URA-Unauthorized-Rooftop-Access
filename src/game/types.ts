@@ -108,6 +108,8 @@ export interface HudTelemetry {
   combatComboCount?: number;
   combatComboDamage?: number;
   combatSlipDir?: -1 | 0 | 1;
+  ragdollMode?: ActiveRagdollMode | null;
+  ragdollVulnerability?: number;
 }
 
 export interface WorldBoxCollider {
@@ -153,7 +155,7 @@ export interface SwingingDoor {
   maxAngle: number;
 }
 
-import type { ActiveHumanoidRagdoll } from './ragdoll';
+import type { ActiveHumanoidRagdoll, ActiveRagdollMode } from './ragdoll';
 
 export interface FightingDummy {
   id: string;

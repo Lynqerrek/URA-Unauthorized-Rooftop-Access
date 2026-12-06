@@ -129,15 +129,28 @@ export function resolveHorizontalStandClearance(
   return [THREE.MathUtils.clamp(rx, -44, 44), THREE.MathUtils.clamp(rz, -44, 44)];
 }
 
+export interface CylinderObstaclePush {
+  pushX: number;
+  pushZ: number;
+  speed: number;
+}
+
 export function resolveCylinderObstacle(
   ctx: RagdollInternalContext,
   cx: number,
   cz: number,
   cr: number,
   minY: number,
-  maxY: number
-): void {
-  if (ctx.mode === 'CALM') return;
+  maxY: number,
+  softYield = 0
+): CylinderObstaclePush | null {
+  if (ctx.mode === 'CALM') return null;
+  let pushX = 0;
+  let pushZ = 0;
+  let maxInto = 0;
+  let hadHit = false;
+  const bodyResScale = 1 - THREE.MathUtils.clamp(softYield, 0, 0.8);
+
   for (let k = 0; k < SEG_COUNT; k++) {
     const b = ctx.bodies[k];
     if (b.pos.y + b.radius < minY || b.pos.y - b.radius > maxY) continue;
@@ -149,15 +162,22 @@ export function resolveCylinderObstacle(
       const nx = d > 1e-4 ? dx / d : 1;
       const nz = d > 1e-4 ? dz / d : 0;
       const pen = minD - d;
-      b.pos.x += nx * pen;
-      b.pos.z += nz * pen;
+      b.pos.x += nx * pen * bodyResScale;
+      b.pos.z += nz * pen * bodyResScale;
       const into = b.vel.x * nx + b.vel.z * nz;
       if (into < 0) {
-        b.vel.x -= 1.05 * into * nx;
-        b.vel.z -= 1.05 * into * nz;
+        b.vel.x -= (1.05 * bodyResScale) * into * nx;
+        b.vel.z -= (1.05 * bodyResScale) * into * nz;
+        if (-into > maxInto) {
+          maxInto = -into;
+        }
       }
+      pushX -= nx * pen;
+      pushZ -= nz * pen;
+      hadHit = true;
     }
   }
+  return hadHit ? { pushX, pushZ, speed: maxInto } : null;
 }
 
 export function sampleBodySupportHeight(
@@ -184,21 +204,33 @@ export function sampleBodySupportHeight(
   return maxH;
 }
 
+export interface PlayerPushAirBangContact {
+  nx: number;
+  nz: number;
+  relInto: number;
+  preVx: number;
+  preVy: number;
+  preVz: number;
+  contactX: number;
+  contactY: number;
+  contactZ: number;
+}
+
 export function resolveStandingPlayerPush(
   ctx: RagdollInternalContext,
   pos: THREE.Vector3,
   vel: THREE.Vector3,
   playerRadius: number,
   playerHeight: number,
-  dt: number
-): void {
-  if (ctx.mode === 'CALM' || ctx.mode === 'ACTIVE_STAND') return;
+  dt: number,
+  airborne = false
+): PlayerPushAirBangContact | null {
+  if (ctx.mode === 'CALM' || ctx.mode === 'ACTIVE_STAND') return null;
 
   const pel = ctx.bodies[SEG.PELVIS];
   const chest = ctx.bodies[SEG.CHEST];
   const head = ctx.bodies[SEG.HEAD];
   const minCoreY = Math.min(pel.pos.y, chest.pos.y, head.pos.y);
-  const maxCoreY = Math.max(pel.pos.y, chest.pos.y, head.pos.y);
 
   // 1. Check if player is standing ON or directly OVER the NPC (adds weight & probably ragdolls rising GET_UP)
   let standingOver = false;
@@ -255,8 +287,14 @@ export function resolveStandingPlayerPush(
     }
   }
 
-  // 2. Horizontal walking/sprinting push & collision across all 11 segments
+  // 2. Horizontal walking/sprinting/jumping push & collision across all 11 segments
   const playerSpeed = Math.hypot(vel.x, vel.z);
+  let airBangContact: PlayerPushAirBangContact | null = null;
+  const preVx = vel.x;
+  const preVy = vel.y;
+  const preVz = vel.z;
+  const preMode = ctx.mode;
+
   for (let i = 0; i < SEG_COUNT; i++) {
     const b = ctx.bodies[i];
     if (b.pos.y + b.radius <= pos.y || b.pos.y - b.radius >= pos.y + playerHeight) {
@@ -301,14 +339,41 @@ export function resolveStandingPlayerPush(
         vel.z -= nz * relInto * 0.28;
         ctx.limpSettleTimer = 0;
 
-        if (ctx.mode === 'GET_UP' && relInto > 2.8 && ctx.getUpBumpCooldown <= 0) {
-          ctx.getUpBumpCooldown = 0.25;
-          tryInterruptGetUp(ctx, nx * relInto * 1.4, -0.4, nz * relInto * 1.4, relInto * 1.15);
+        if (preMode === 'GET_UP') {
+          if (airborne && relInto >= 1.55) {
+            if (ctx.getUpBumpCooldown <= 0) {
+              ctx.getUpBumpCooldown = 0.25;
+              tryInterruptGetUp(
+                ctx,
+                nx * relInto * 1.45,
+                -0.4,
+                nz * relInto * 1.45,
+                Math.max(2.4, relInto * 1.2)
+              );
+            }
+            if (!airBangContact || relInto > airBangContact.relInto) {
+              airBangContact = {
+                nx: -nx,
+                nz: -nz,
+                relInto,
+                preVx,
+                preVy,
+                preVz,
+                contactX: b.pos.x - nx * b.radius,
+                contactY: b.pos.y,
+                contactZ: b.pos.z - nz * b.radius,
+              };
+            }
+          } else if (relInto > 2.8 && ctx.getUpBumpCooldown <= 0) {
+            ctx.getUpBumpCooldown = 0.25;
+            tryInterruptGetUp(ctx, nx * relInto * 1.4, -0.4, nz * relInto * 1.4, relInto * 1.15);
+          }
         }
       }
     }
   }
-  void maxCoreY;
+
+  return airBangContact;
 }
 
 function applyWorldPushToPoint(

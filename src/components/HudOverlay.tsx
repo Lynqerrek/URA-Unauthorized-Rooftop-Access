@@ -131,9 +131,34 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
       ? getDirectionSuffix(telemetry.moveFwd, telemetry.moveLeft)
       : '';
 
-  const stateDisplayLabel = dirSuffix
-    ? `${STATE_LABELS[telemetry.state]} · ${dirSuffix}`
-    : STATE_LABELS[telemetry.state];
+  const stateDisplayLabel =
+    telemetry.state === 'RAGDOLL_FALL' && telemetry.ragdollMode === 'GET_UP'
+      ? 'Ragdoll · Getting Up'
+      : dirSuffix
+      ? `${STATE_LABELS[telemetry.state]} · ${dirSuffix}`
+      : STATE_LABELS[telemetry.state];
+
+  const showRagdollMeter =
+    !telemetry.wasted &&
+    (telemetry.ragdollMode === 'GET_UP' || telemetry.ragdollMode === 'LIMP');
+  const ragdollVuln = Math.max(0, Math.min(1, telemetry.ragdollVulnerability ?? 0));
+  const ragdollPct = Math.round(ragdollVuln * 100);
+  const ragdollBarColor =
+    telemetry.ragdollMode === 'LIMP'
+      ? 'bg-amber-500'
+      : ragdollVuln > 0.6
+      ? 'bg-red-500'
+      : ragdollVuln > 0.25
+      ? 'bg-amber-500'
+      : 'bg-[#4ea84f]';
+  const ragdollTextColor =
+    telemetry.ragdollMode === 'LIMP'
+      ? 'text-amber-300'
+      : ragdollVuln > 0.6
+      ? 'text-red-300'
+      : ragdollVuln > 0.25
+      ? 'text-amber-200'
+      : 'text-[#86efac]';
 
   return (
     <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-5">
@@ -240,6 +265,32 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               </div>
             </div>
           </div>
+
+          {showRagdollMeter && (
+            <div className="mt-2.5 border-t border-white/10 pt-2">
+              <div className="mb-1 flex items-center justify-between text-[11px]">
+                <span className="flex items-center gap-1.5 text-stone-200">
+                  <span>Ragdoll Meter</span>
+                  <span className={`text-[10px] font-medium ${ragdollTextColor}`}>
+                    {telemetry.ragdollMode === 'GET_UP' ? 'Getting Up' : 'Lost Balance'}
+                  </span>
+                </span>
+                <span className={`font-mono-tabular font-semibold ${ragdollTextColor}`}>
+                  {ragdollPct}%
+                </span>
+              </div>
+              <div className="h-2 w-full overflow-hidden rounded-[2px] border border-black/80 bg-black/70">
+                <div
+                  className={`h-full transition-transform duration-75 ${ragdollBarColor}`}
+                  style={{
+                    width: '100%',
+                    transform: `scaleX(${ragdollVuln})`,
+                    transformOrigin: 'left center',
+                  }}
+                />
+              </div>
+            </div>
+          )}
 
           <div className="mt-2 flex items-center justify-between text-[11px] text-stone-400">
             <span>

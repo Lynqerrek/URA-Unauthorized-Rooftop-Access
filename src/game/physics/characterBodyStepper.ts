@@ -191,14 +191,24 @@ export class CharacterBodyStepper {
     let localSprintMeter = params.sprintMeter;
     let doorBargeEvent: DoorBargeEvent | null = null;
 
+    const airBangEligible =
+      !wasGrounded &&
+      (Boolean(params.jumpedIntoAir) || (params.airborneTime ?? 0) > 0.14) &&
+      !params.crouching &&
+      !params.activeLadder &&
+      !params.climbActive &&
+      !params.ragdollActive &&
+      !params.wallSlamActive;
+
     for (let s = 0; s < subSteps; s++) {
       const preX = pos.x;
       const preY = pos.y;
       const preZ = pos.z;
+      const preAirVy = vel.y;
       pos.x += vel.x * subDt;
       pos.z += vel.z * subDt;
       pos.y += vel.y * subDt;
-      this.collisions.resolveCeilingCollisions(world, pos, vel, activeHeight);
+      this.collisions.resolveCeilingCollisions(world, pos, vel, activeHeight, airBangEligible);
 
       // Resolve vertical support BEFORE horizontal box push-out so landing never sinks below a deck/pad and ejects sideways
       const preHorizVelY = vel.y;
@@ -218,7 +228,9 @@ export class CharacterBodyStepper {
         stepAllowance,
         0,
         preX,
-        preZ
+        preZ,
+        airBangEligible,
+        preAirVy
       );
 
       // If horizontal collision pushed a falling player off a wall/trunk edge into open air, restore downward fall speed
@@ -249,7 +261,9 @@ export class CharacterBodyStepper {
           crouching: params.crouching,
           doorBargeCooldown: localDoorCooldown,
           sprintMeter: localSprintMeter,
-        }
+          airBangEligible,
+        },
+        this.collisions.airBangHit
       );
       if (barge) {
         doorBargeEvent = barge;
@@ -263,8 +277,24 @@ export class CharacterBodyStepper {
         params.currentRotation,
         activeHeight,
         subDt,
-        worldTime
+        worldTime,
+        airBangEligible,
+        this.collisions.airBangHit
       );
+
+      if (airBangEligible && this.collisions.airBangHit.hit) {
+        return {
+          wallSlamHit: null,
+          airBangHit: { ...this.collisions.airBangHit },
+          doorBargeEvent,
+          floor,
+          supported: false,
+          prevVelY,
+          preStepX,
+          preStepY,
+          preStepZ,
+        };
+      }
     }
 
     const wallHit = this.collisions.wallCollisionHit;
@@ -284,6 +314,7 @@ export class CharacterBodyStepper {
           nz: wallHit.nz,
           inwardSpeed: wallHit.inwardSpeed,
         },
+        airBangHit: null,
         doorBargeEvent,
         floor,
         supported: true,
@@ -312,6 +343,7 @@ export class CharacterBodyStepper {
 
     return {
       wallSlamHit: null,
+      airBangHit: null,
       doorBargeEvent,
       floor,
       supported,

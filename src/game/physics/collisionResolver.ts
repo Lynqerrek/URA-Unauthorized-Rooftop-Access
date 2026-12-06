@@ -1,10 +1,10 @@
 import * as THREE from 'three';
-import { PHYSICS_CONSTANTS, PhysicsWorldData, WallCollisionHit } from './types';
+import { AirBangHit, PHYSICS_CONSTANTS, PhysicsWorldData, WallCollisionHit } from './types';
 import { WorldQuerySolver } from './worldQueries';
 
 /**
  * Handles AABB/capsule ceiling and horizontal collider resolution,
- * including pre-step penetration recovery and high-speed wall-slam contact tracking.
+ * including pre-step penetration recovery and high-speed wall-slam / air-bang contact tracking.
  */
 export class CollisionResolver {
   public readonly wallCollisionHit: WallCollisionHit = {
@@ -17,6 +17,21 @@ export class CollisionResolver {
     minBoxY: 0,
   };
 
+  public readonly airBangHit: AirBangHit = {
+    hit: false,
+    kind: 'wall',
+    nx: 0,
+    ny: 0,
+    nz: 0,
+    inwardSpeed: 0,
+    preVx: 0,
+    preVy: 0,
+    preVz: 0,
+    contactX: 0,
+    contactY: 0,
+    contactZ: 0,
+  };
+
   private readonly queries: WorldQuerySolver;
 
   constructor(queries: WorldQuerySolver) {
@@ -26,19 +41,39 @@ export class CollisionResolver {
   public resetWallCollisionHit(): void {
     this.wallCollisionHit.hit = false;
     this.wallCollisionHit.inwardSpeed = 0;
+    this.airBangHit.hit = false;
+    this.airBangHit.inwardSpeed = 0;
   }
 
   public resolveCeilingCollisions(
     world: PhysicsWorldData,
     pos: THREE.Vector3,
     vel: THREE.Vector3,
-    height: number
+    height: number,
+    trackAirBang = false
   ): void {
     if (vel.y <= 0) return;
     const r = PHYSICS_CONSTANTS.PLAYER_RADIUS * 0.86;
+    const preVx = vel.x;
+    const preVy = vel.y;
+    const preVz = vel.z;
     for (const box of world.colliders) {
       if (this.queries.circleOverlapsBox(pos.x, pos.z, r, box)) {
         if (box.minY >= pos.y + 0.32 && pos.y + height > box.minY && pos.y < box.minY) {
+          if (trackAirBang && preVy >= 2.2 && (!this.airBangHit.hit || preVy > this.airBangHit.inwardSpeed)) {
+            this.airBangHit.hit = true;
+            this.airBangHit.kind = 'ceiling';
+            this.airBangHit.nx = 0;
+            this.airBangHit.ny = -1;
+            this.airBangHit.nz = 0;
+            this.airBangHit.inwardSpeed = preVy;
+            this.airBangHit.preVx = preVx;
+            this.airBangHit.preVy = preVy;
+            this.airBangHit.preVz = preVz;
+            this.airBangHit.contactX = pos.x;
+            this.airBangHit.contactY = box.minY;
+            this.airBangHit.contactZ = pos.z;
+          }
           pos.y = box.minY - height;
           vel.y = 0;
         }
@@ -54,7 +89,9 @@ export class CollisionResolver {
     stepAllowance: number,
     bounceFactor = 0,
     prevX = pos.x,
-    prevZ = pos.z
+    prevZ = pos.z,
+    trackAirBang = false,
+    preAirVy = vel.y
   ): void {
     const radius = PHYSICS_CONSTANTS.PLAYER_RADIUS;
     const rSq = radius * radius;
@@ -82,7 +119,9 @@ export class CollisionResolver {
 
             const dot = vel.x * nx + vel.z * nz;
             if (dot < 0) {
-              const vLen = Math.hypot(vel.x, vel.z);
+              const preVx = vel.x;
+              const preVz = vel.z;
+              const vLen = Math.hypot(preVx, preVz);
               const dirDot = vLen > 1e-4 ? dot / vLen : -1;
               if (
                 -dot > this.wallCollisionHit.inwardSpeed &&
@@ -97,11 +136,38 @@ export class CollisionResolver {
                 this.wallCollisionHit.maxBoxY = box.maxY;
                 this.wallCollisionHit.minBoxY = box.minY;
               }
+              if (
+                trackAirBang &&
+                -dot >= 2.15 &&
+                dirDot <= -0.45 &&
+                box.maxY >= pos.y + 0.45 &&
+                box.minY <= pos.y + height - 0.12 &&
+                (!this.airBangHit.hit || -dot > this.airBangHit.inwardSpeed)
+              ) {
+                this.airBangHit.hit = true;
+                this.airBangHit.kind = 'wall';
+                this.airBangHit.nx = nx;
+                this.airBangHit.ny = 0;
+                this.airBangHit.nz = nz;
+                this.airBangHit.inwardSpeed = -dot;
+                this.airBangHit.preVx = preVx;
+                this.airBangHit.preVy = preAirVy;
+                this.airBangHit.preVz = preVz;
+                this.airBangHit.contactX = pos.x - nx * radius;
+                this.airBangHit.contactY = THREE.MathUtils.clamp(
+                  pos.y + 0.95,
+                  box.minY + 0.08,
+                  box.maxY - 0.08
+                );
+                this.airBangHit.contactZ = pos.z - nz * radius;
+              }
               vel.x -= (1 + bounceFactor) * dot * nx;
               vel.z -= (1 + bounceFactor) * dot * nz;
             }
           } else {
             // Center entered collider: always push back toward pre-step approach side, never through thin walls/railings
+            const preVx = vel.x;
+            const preVz = vel.z;
             const penLeft = Math.abs(prevX - box.minX);
             const penRight = Math.abs(box.maxX - prevX);
             const penFront = Math.abs(prevZ - box.minZ);
@@ -126,21 +192,48 @@ export class CollisionResolver {
               pos.z = box.maxZ + radius;
               if (vel.z < 0) vel.z *= -bounceFactor;
             }
-            const dot = vel.x * nx + vel.z * nz;
-            if (
-              dot < 0 &&
-              -dot > this.wallCollisionHit.inwardSpeed &&
-              box.maxY >= pos.y + 1.62 &&
-              box.minY <= pos.y + 1.48
-            ) {
-              const vLen = Math.hypot(vel.x, vel.z);
-              this.wallCollisionHit.hit = true;
-              this.wallCollisionHit.nx = nx;
-              this.wallCollisionHit.nz = nz;
-              this.wallCollisionHit.inwardSpeed = -dot;
-              this.wallCollisionHit.dirDot = vLen > 1e-4 ? dot / vLen : -1;
-              this.wallCollisionHit.maxBoxY = box.maxY;
-              this.wallCollisionHit.minBoxY = box.minY;
+            const dot = preVx * nx + preVz * nz;
+            if (dot < 0) {
+              const vLen = Math.hypot(preVx, preVz);
+              const dirDot = vLen > 1e-4 ? dot / vLen : -1;
+              if (
+                -dot > this.wallCollisionHit.inwardSpeed &&
+                box.maxY >= pos.y + 1.62 &&
+                box.minY <= pos.y + 1.48
+              ) {
+                this.wallCollisionHit.hit = true;
+                this.wallCollisionHit.nx = nx;
+                this.wallCollisionHit.nz = nz;
+                this.wallCollisionHit.inwardSpeed = -dot;
+                this.wallCollisionHit.dirDot = dirDot;
+                this.wallCollisionHit.maxBoxY = box.maxY;
+                this.wallCollisionHit.minBoxY = box.minY;
+              }
+              if (
+                trackAirBang &&
+                -dot >= 2.15 &&
+                dirDot <= -0.45 &&
+                box.maxY >= pos.y + 0.45 &&
+                box.minY <= pos.y + height - 0.12 &&
+                (!this.airBangHit.hit || -dot > this.airBangHit.inwardSpeed)
+              ) {
+                this.airBangHit.hit = true;
+                this.airBangHit.kind = 'wall';
+                this.airBangHit.nx = nx;
+                this.airBangHit.ny = 0;
+                this.airBangHit.nz = nz;
+                this.airBangHit.inwardSpeed = -dot;
+                this.airBangHit.preVx = preVx;
+                this.airBangHit.preVy = preAirVy;
+                this.airBangHit.preVz = preVz;
+                this.airBangHit.contactX = pos.x - nx * radius;
+                this.airBangHit.contactY = THREE.MathUtils.clamp(
+                  pos.y + 0.95,
+                  box.minY + 0.08,
+                  box.maxY - 0.08
+                );
+                this.airBangHit.contactZ = pos.z - nz * radius;
+              }
             }
           }
         }

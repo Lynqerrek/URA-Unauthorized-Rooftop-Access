@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {
+  AirBangHit,
   DoorBargeEvent,
   DoorCollisionOptions,
   PHYSICS_CONSTANTS,
@@ -110,7 +111,8 @@ export class DoorPhysicsSolver {
     vel: THREE.Vector3,
     currentRotation: number,
     height: number,
-    opts: DoorCollisionOptions
+    opts: DoorCollisionOptions,
+    airBangOut?: AirBangHit
   ): DoorBargeEvent | null {
     const allowPush = opts.allowPush ?? true;
     const allowHandPush = opts.allowHandPush ?? false;
@@ -294,10 +296,14 @@ export class DoorPhysicsSolver {
       const dist = Math.hypot(dx, dz);
 
       if (dist < minDist) {
+        const preVx = vel.x;
+        const preVy = vel.y;
+        const preVz = vel.z;
         const sideSign = relX * normX + relZ * normZ >= 0 ? 1 : -1;
         const nx = dist > 1e-5 ? dx / dist : normX * sideSign;
         const nz = dist > 1e-5 ? dz / dist : normZ * sideSign;
         const pen = minDist - dist;
+        const preInward = -(preVx * nx + preVz * nz);
 
         const pushAlongNorm = -(nx * normX + nz * normZ);
         const leverage = Math.max(0.28, r);
@@ -342,10 +348,11 @@ export class DoorPhysicsSolver {
         const dz2 = pos.z - cz2;
         const dist2 = Math.hypot(dx2, dz2);
 
+        const sideSign2 = relX2 * normX2 + relZ2 * normZ2 >= 0 ? 1 : -1;
+        const nx2 = dist2 > 1e-5 ? dx2 / dist2 : normX2 * sideSign2;
+        const nz2 = dist2 > 1e-5 ? dz2 / dist2 : normZ2 * sideSign2;
+
         if (dist2 < minDist) {
-          const sideSign2 = relX2 * normX2 + relZ2 * normZ2 >= 0 ? 1 : -1;
-          const nx2 = dist2 > 1e-5 ? dx2 / dist2 : normX2 * sideSign2;
-          const nz2 = dist2 > 1e-5 ? dz2 / dist2 : normZ2 * sideSign2;
           const remPen = minDist - dist2;
           pos.x += nx2 * remPen;
           pos.z += nz2 * remPen;
@@ -355,6 +362,30 @@ export class DoorPhysicsSolver {
             vel.x -= dot2 * nx2;
             vel.z -= dot2 * nz2;
           }
+        }
+
+        if (
+          opts.airBangEligible &&
+          airBangOut &&
+          preInward >= 2.25 &&
+          (!airBangOut.hit || preInward > airBangOut.inwardSpeed)
+        ) {
+          airBangOut.hit = true;
+          airBangOut.kind = 'door';
+          airBangOut.nx = nx2;
+          airBangOut.ny = 0;
+          airBangOut.nz = nz2;
+          airBangOut.inwardSpeed = preInward;
+          airBangOut.preVx = preVx;
+          airBangOut.preVy = preVy;
+          airBangOut.preVz = preVz;
+          airBangOut.contactX = cx2;
+          airBangOut.contactY = THREE.MathUtils.clamp(
+            pos.y + 0.95,
+            door.baseY + 0.1,
+            door.baseY + door.height - 0.1
+          );
+          airBangOut.contactZ = cz2;
         }
       }
     }

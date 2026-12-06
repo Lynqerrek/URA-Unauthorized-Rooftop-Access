@@ -106,7 +106,8 @@ export class RagdollEngine {
     fallVelZ: number,
     wasted: boolean,
     damageAlreadyApplied: boolean,
-    wallSlam = false
+    wallSlam = false,
+    diveTackle = false
   ): void {
     const len = Math.hypot(dirX, dirZ);
     const nx = len > 1e-4 ? dirX / len : Math.sin(currentRotation);
@@ -137,7 +138,8 @@ export class RagdollEngine {
       nz,
       currentRotation,
       !wasted,
-      wallSlam
+      wallSlam,
+      diveTackle
     );
   }
 
@@ -155,19 +157,32 @@ export class RagdollEngine {
 
     for (const dummy of dummies) {
       if (dummy.health <= 0 && !dummy.getActiveRagdoll?.()) continue;
-      // Non-ragdoll dummies (wooden post or procedural human dummy stance) collide as solid cylinders with all 11 ragdoll segments;
-      // active ragdoll dummies collide via true 11-segment rigid-body collisions in resolveAllInterRagdollCollisions().
+      // Active ragdoll dummies collide via true 11-segment rigid-body collisions in resolveAllInterRagdollCollisions().
       const dummyRag = dummy.getActiveRagdoll?.();
       if (dummyRag && dummyRag.mode !== 'CALM') {
         continue;
       }
-      playerRagdoll.resolveCylinderObstacle(
+      const isHumanStance = dummy.kind === 'human' && Boolean(dummy.applyExternalNudge);
+      const push = playerRagdoll.resolveCylinderObstacle(
         dummy.x,
         dummy.z,
         dummy.radius,
         dummy.baseY,
-        dummy.baseY + dummy.height
+        dummy.baseY + dummy.height,
+        isHumanStance ? 0.5 : 0
       );
+      if (push && isHumanStance && dummy.applyExternalNudge) {
+        const pLen = Math.hypot(push.pushX, push.pushZ) || 1;
+        const pnx = push.pushX / pLen;
+        const pnz = push.pushZ / pLen;
+        const spd = Math.max(0.8, push.speed);
+        dummy.applyExternalNudge(
+          push.pushX * 0.55,
+          push.pushZ * 0.55,
+          pnx * spd * 0.45,
+          pnz * spd * 0.45
+        );
+      }
     }
 
     playerRagdoll.step(dt);

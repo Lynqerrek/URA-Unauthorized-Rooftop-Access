@@ -41,6 +41,8 @@ import {
 import {
   applySweeperImpulses,
   cacheNearbyColliders,
+  CylinderObstaclePush,
+  PlayerPushAirBangContact,
   resolveCylinderObstacle as resolveCylinderObstacleFn,
   resolveStandingPlayerPush as resolveStandingPlayerPushFn,
   sampleBodySupportHeight as sampleBodySupportHeightFn,
@@ -191,7 +193,8 @@ export class ActiveHumanoidRagdoll {
     slipDirZ: number,
     yaw: number,
     allowAutoGetUp: boolean,
-    wallSlam = false
+    wallSlam = false,
+    diveTackle = false
   ): void {
     snapshotLiveRigToBodies(this.ctx);
     applyLimpEntryImpulses(
@@ -203,7 +206,8 @@ export class ActiveHumanoidRagdoll {
       slipDirZ,
       yaw,
       allowAutoGetUp,
-      wallSlam
+      wallSlam,
+      diveTackle
     );
     cacheNearbyColliders(this.ctx);
     syncBonesToRigFn(this.ctx);
@@ -393,6 +397,16 @@ export class ActiveHumanoidRagdoll {
     return interruptGetUpFn(this.ctx, impWorldX, impWorldY, impWorldZ, strength, hitBodyPart);
   }
 
+  public tryInterruptGetUp(
+    impWorldX: number,
+    impWorldY: number,
+    impWorldZ: number,
+    strength = 2.0,
+    hitBodyPart?: HitBodyPart
+  ): boolean {
+    return tryInterruptGetUpFn(this.ctx, impWorldX, impWorldY, impWorldZ, strength, hitBodyPart);
+  }
+
   public sampleBodySupportHeight(
     x: number,
     z: number,
@@ -407,9 +421,18 @@ export class ActiveHumanoidRagdoll {
     vel: THREE.Vector3,
     playerRadius: number,
     playerHeight: number,
-    dt: number
-  ): void {
-    resolveStandingPlayerPushFn(this.ctx, pos, vel, playerRadius, playerHeight, dt);
+    dt: number,
+    airborne = false
+  ): PlayerPushAirBangContact | null {
+    return resolveStandingPlayerPushFn(
+      this.ctx,
+      pos,
+      vel,
+      playerRadius,
+      playerHeight,
+      dt,
+      airborne
+    );
   }
 
   public applyHitImpulse(
@@ -445,8 +468,15 @@ export class ActiveHumanoidRagdoll {
     );
   }
 
-  public resolveCylinderObstacle(cx: number, cz: number, cr: number, minY: number, maxY: number): void {
-    resolveCylinderObstacleFn(this.ctx, cx, cz, cr, minY, maxY);
+  public resolveCylinderObstacle(
+    cx: number,
+    cz: number,
+    cr: number,
+    minY: number,
+    maxY: number,
+    softYield = 0
+  ): CylinderObstaclePush | null {
+    return resolveCylinderObstacleFn(this.ctx, cx, cz, cr, minY, maxY, softYield);
   }
 
   public step(dt: number): void {

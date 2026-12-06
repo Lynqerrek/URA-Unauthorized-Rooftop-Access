@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { FightingDummy } from '../types';
-import { PHYSICS_CONSTANTS, PhysicsWorldData, SweeperHitResult } from './types';
+import { FightingDummy, HitBodyPart } from '../types';
+import { AirBangHit, PHYSICS_CONSTANTS, PhysicsWorldData, SweeperHitResult } from './types';
 
 /**
  * Handles dynamic arena entities: fighting dummy spring/articulation stepping,
@@ -222,12 +222,41 @@ export class DummyAndSweeperPhysics {
     currentRotation: number,
     height: number,
     dt = 1 / 60,
-    worldTime = 0
+    worldTime = 0,
+    airBangEligible = false,
+    airBangOut?: AirBangHit
   ): void {
     for (const dummy of world.dummies) {
       const rag = dummy.getActiveRagdoll?.();
       if (rag && (rag.mode === 'LIMP' || rag.mode === 'GET_UP')) {
-        rag.resolveStandingPlayerPush(pos, vel, PHYSICS_CONSTANTS.PLAYER_RADIUS, height, dt);
+        const ragHit = rag.resolveStandingPlayerPush(
+          pos,
+          vel,
+          PHYSICS_CONSTANTS.PLAYER_RADIUS,
+          height,
+          dt,
+          airBangEligible
+        );
+        if (
+          airBangEligible &&
+          ragHit &&
+          airBangOut &&
+          (!airBangOut.hit || ragHit.relInto > airBangOut.inwardSpeed)
+        ) {
+          airBangOut.hit = true;
+          airBangOut.kind = 'dummy';
+          airBangOut.dummyKind = dummy.kind;
+          airBangOut.nx = ragHit.nx;
+          airBangOut.ny = 0;
+          airBangOut.nz = ragHit.nz;
+          airBangOut.inwardSpeed = ragHit.relInto;
+          airBangOut.preVx = ragHit.preVx;
+          airBangOut.preVy = ragHit.preVy;
+          airBangOut.preVz = ragHit.preVz;
+          airBangOut.contactX = ragHit.contactX;
+          airBangOut.contactY = ragHit.contactY;
+          airBangOut.contactZ = ragHit.contactZ;
+        }
         continue;
       }
       if (dummy.health <= 0) continue;
@@ -239,13 +268,101 @@ export class DummyAndSweeperPhysics {
       const dist = Math.hypot(dx, dz);
       const minDist = PHYSICS_CONSTANTS.PLAYER_RADIUS + dummy.radius;
       if (dist < minDist) {
+        const preVx = vel.x;
+        const preVy = vel.y;
+        const preVz = vel.z;
         const nx = dist > 1e-5 ? dx / dist : Math.sin(currentRotation);
         const nz = dist > 1e-5 ? dz / dist : Math.cos(currentRotation);
         const pen = minDist - dist;
+
+        const dot = preVx * nx + preVz * nz;
+        const inwardSpeed = -dot;
+        const horizSpeed = Math.hypot(preVx, preVz);
+        const dirDot = horizSpeed > 1e-4 ? dot / horizSpeed : 0;
+
+        const jumpHorizBang =
+          airBangEligible &&
+          ((inwardSpeed >= 1.45 && dirDot <= -0.35) || (horizSpeed >= 2.0 && inwardSpeed >= 0.95));
+        const jumpDropOnTop =
+          airBangEligible &&
+          preVy < -1.4 &&
+          pos.y >= dummy.baseY + dummy.height * 0.42 &&
+          horizSpeed >= 0.6;
+
+        if (jumpHorizBang || jumpDropOnTop) {
+          if (dummy.kind === 'human') {
+            // Soft separation so player continues forward into the two-body tackle instead of snapping backward
+            pos.x += nx * pen * 0.22;
+            pos.z += nz * pen * 0.22;
+            if (dummy.applyExternalNudge) {
+              dummy.applyExternalNudge(-nx * pen * 0.55, -nz * pen * 0.55, preVx * 0.45, preVz * 0.45);
+            }
+            vel.x *= 0.85;
+            vel.z *= 0.85;
+          } else {
+            pos.x += nx * pen;
+            pos.z += nz * pen;
+            vel.x -= dot * nx;
+            vel.z -= dot * nz;
+          }
+
+          const effectiveSpeed = Math.max(inwardSpeed, horizSpeed * 0.9, 1.8);
+          const tackleBump = THREE.MathUtils.clamp(effectiveSpeed * 1.15 + 1.45, 3.4, 6.4);
+          const tangDot = preVx * -nz + preVz * nx;
+          const rawImpX = -nx * tackleBump + -nz * tangDot * 0.4;
+          const rawImpZ = -nz * tackleBump + nx * tangDot * 0.4;
+          const rawLen = Math.hypot(rawImpX, rawImpZ) || 1;
+          const impX = (rawImpX / rawLen) * tackleBump;
+          const impZ = (rawImpZ / rawLen) * tackleBump;
+          const hitPart: HitBodyPart =
+            pos.y + 0.95 >= dummy.baseY + 1.42
+              ? 'HEAD'
+              : pos.y + 0.85 >= dummy.baseY + 0.85
+              ? 'CHEST'
+              : 'STOMACH';
+
+          if (dummy.applyHitImpulse) {
+            const strengthScale = dummy.kind === 'human' ? 1.0 : 0.72;
+            dummy.applyHitImpulse(
+              impX,
+              impZ,
+              tackleBump * strengthScale,
+              hitPart === 'HEAD' || hitPart === 'CHEST',
+              preVy * 0.35,
+              undefined,
+              hitPart
+            );
+          } else {
+            dummy.tiltVelX += impX;
+            dummy.tiltVelZ += impZ;
+          }
+          this.dummyBumpNextTime.set(dummy, worldTime + 0.35);
+
+          if (airBangOut && (!airBangOut.hit || effectiveSpeed > airBangOut.inwardSpeed)) {
+            airBangOut.hit = true;
+            airBangOut.kind = 'dummy';
+            airBangOut.dummyKind = dummy.kind;
+            airBangOut.nx = nx;
+            airBangOut.ny = 0;
+            airBangOut.nz = nz;
+            airBangOut.inwardSpeed = effectiveSpeed;
+            airBangOut.preVx = preVx;
+            airBangOut.preVy = preVy;
+            airBangOut.preVz = preVz;
+            airBangOut.contactX = dummy.x + nx * dummy.radius;
+            airBangOut.contactY = THREE.MathUtils.clamp(
+              pos.y + 0.95,
+              dummy.baseY + 0.3,
+              dummy.baseY + dummy.height - 0.15
+            );
+            airBangOut.contactZ = dummy.z + nz * dummy.radius;
+          }
+          continue;
+        }
+
         pos.x += nx * pen;
         pos.z += nz * pen;
 
-        const dot = vel.x * nx + vel.z * nz;
         if (dot < -0.05) {
           const nextAllowed = this.dummyBumpNextTime.get(dummy) ?? 0;
           if (worldTime >= nextAllowed) {

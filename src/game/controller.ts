@@ -899,6 +899,8 @@ export class SanAndreasController {
           altitude: this.movement.pos.y,
           facingDeg: Math.round(deg),
           pointerLocked: this.pointerLocked,
+          ragdollMode: null,
+          ragdollVulnerability: 0,
         });
       }
     } else {
@@ -1019,6 +1021,15 @@ export class SanAndreasController {
           this.movement.currentRotation,
           this.movement.crouching
         );
+        const ragMode = this.ragdollEngine.playerState.active
+          ? this.playerRagdoll.mode
+          : null;
+        const ragVuln =
+          ragMode === 'GET_UP'
+            ? this.playerRagdoll.getGetUpVulnerability()
+            : ragMode === 'LIMP'
+            ? 1
+            : 0;
         this.onTelemetry({
           state: this.movement.state,
           moveBlendRatio: this.movement.moveBlendRatio,
@@ -1052,6 +1063,8 @@ export class SanAndreasController {
           combatComboCount: this.combat.combatComboCount,
           combatComboDamage: this.combat.combatComboDamage,
           combatSlipDir: this.combat.attackModeActive ? this.combat.combatSlipDir : 0,
+          ragdollMode: ragMode,
+          ragdollVulnerability: ragVuln,
         });
       }
     }

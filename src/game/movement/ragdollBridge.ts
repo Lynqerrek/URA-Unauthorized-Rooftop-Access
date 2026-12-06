@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { CombatEngine } from '../combat';
-import { PHYSICS_CONSTANTS, PhysicsEngine } from '../physics';
+import { AirBangHit, PHYSICS_CONSTANTS, PhysicsEngine } from '../physics';
 import { AnimRuntimeState } from '../playerAnims';
 import { PlayerRig } from '../playerModel';
 import { ActiveHumanoidRagdoll, RagdollEngine } from '../ragdoll';
@@ -32,7 +32,8 @@ export class RagdollBridgeController {
     fallVelY = state.vel.y,
     fallVelZ = state.vel.z,
     damageAlreadyApplied = false,
-    wallSlam = false
+    wallSlam = false,
+    diveTackle = false
   ): void {
     ragdollEngine.startPlayerFall(
       playerRagdoll,
@@ -46,7 +47,8 @@ export class RagdollBridgeController {
       fallVelZ,
       state.wasted,
       damageAlreadyApplied,
-      wallSlam
+      wallSlam,
+      diveTackle
     );
 
     state.grounded = false;
@@ -161,6 +163,118 @@ export class RagdollBridgeController {
     );
   }
 
+  public triggerJumpBang(
+    state: MovementRuntimeState,
+    ragdollEngine: RagdollEngine,
+    hit: AirBangHit,
+    playerRagdoll: ActiveHumanoidRagdoll,
+    playerRig: PlayerRig,
+    animRuntime: AnimRuntimeState,
+    onCameraImpactVel: (delta: number) => void,
+    onSpawnImpactFx: (x: number, y: number, z: number, strength: number) => void
+  ): void {
+    const horizLen = Math.hypot(hit.nx, hit.nz);
+    const nx = horizLen > 1e-4 ? hit.nx / horizLen : -Math.sin(state.currentRotation);
+    const nz = horizLen > 1e-4 ? hit.nz / horizLen : -Math.cos(state.currentRotation);
+
+    state.sprintMeter = 0;
+    state.moveBlendRatio = 0;
+    state.lastResolvedSpeed = 0;
+    state.skidTimer = 0;
+    state.jumpLaunchPending = false;
+    state.jumpQueued = false;
+    state.spaceMountQueued = false;
+    state.wallSlamTimer = 0;
+    animRuntime.turnLean = 0;
+
+    const hitStrength = THREE.MathUtils.clamp(
+      (hit.inwardSpeed - 1.4) / 3.8,
+      0.42,
+      1.12
+    );
+    onSpawnImpactFx(hit.contactX, hit.contactY, hit.contactZ, hitStrength * 0.88);
+    onCameraImpactVel(-(2.2 + hitStrength * 1.7));
+
+    // Only high-speed non-dummy impacts graze minor non-lethal HP; jumping at dummies deals 0 self-damage
+    if (hit.kind !== 'dummy' && hit.inwardSpeed >= 4.8) {
+      const dmg = Math.min(Math.max(0, state.health - 25), Math.round(3 + hitStrength * 5));
+      state.health = Math.max(Math.min(state.health, 25), state.health - dmg);
+      if (dmg > 0) {
+        state.recentDamage = dmg;
+        state.recentDamageTimer = 0.85;
+      }
+    }
+
+    let dirX = nx;
+    let dirZ = nz;
+    let fallVelX: number;
+    let fallVelY: number;
+    let fallVelZ: number;
+    let isWallSlamPose = false;
+    let isDiveTackle = false;
+
+    if (hit.kind === 'ceiling') {
+      fallVelX = hit.preVx * 0.72;
+      fallVelY = -Math.max(1.1, hit.preVy * 0.34);
+      fallVelZ = hit.preVz * 0.72;
+    } else if (hit.kind === 'dummy') {
+      const preSpd = Math.hypot(hit.preVx, hit.preVz);
+      const fwdX = preSpd > 0.2 ? hit.preVx / preSpd : -nx;
+      const fwdZ = preSpd > 0.2 ? hit.preVz / preSpd : -nz;
+      const vn = hit.preVx * nx + hit.preVz * nz;
+      const tanX = hit.preVx - vn * nx;
+      const tanZ = hit.preVz - vn * nz;
+
+      dirX = fwdX;
+      dirZ = fwdZ;
+      isDiveTackle = true;
+
+      if (hit.dummyKind === 'post') {
+        // Glancing slide around floor-anchored padded post while keeping forward travel
+        fallVelX = hit.preVx * 0.34 + tanX * 0.50;
+        fallVelZ = hit.preVz * 0.34 + tanZ * 0.50;
+        fallVelY =
+          hit.preVy > 0 ? hit.preVy * 0.52 - 0.15 : Math.max(-5.5, hit.preVy * 0.85);
+      } else {
+        // GTA 5 NPC jump-tackle: carry forward in the exact direction you jumped
+        fallVelX = hit.preVx * 0.62 + tanX * 0.22;
+        fallVelZ = hit.preVz * 0.62 + tanZ * 0.22;
+        fallVelY =
+          hit.preVy > 0 ? hit.preVy * 0.62 : Math.max(-5.5, hit.preVy * 0.85);
+      }
+    } else {
+      const vn = hit.preVx * nx + hit.preVz * nz;
+      const tanX = hit.preVx - vn * nx;
+      const tanZ = hit.preVz - vn * nz;
+      const rebound = THREE.MathUtils.clamp(-vn * 0.26 + 0.35, 0.35, 1.35);
+      fallVelX = nx * rebound + tanX * 0.56;
+      fallVelZ = nz * rebound + tanZ * 0.56;
+      fallVelY =
+        hit.preVy > 0
+          ? hit.preVy * 0.30 - 0.25
+          : Math.max(-5.8, hit.preVy * 0.85 - 0.25);
+
+      isWallSlamPose = hit.kind === 'wall' && hit.inwardSpeed >= 4.4;
+      state.pos.x += nx * 0.03;
+      state.pos.z += nz * 0.03;
+    }
+
+    this.startFallRagdoll(
+      state,
+      ragdollEngine,
+      playerRagdoll,
+      playerRig,
+      dirX,
+      dirZ,
+      fallVelX,
+      fallVelY,
+      fallVelZ,
+      false,
+      isWallSlamPose,
+      isDiveTackle
+    );
+  }
+
   public stepWastedAndActiveRagdoll(
     state: MovementRuntimeState,
     physics: PhysicsEngine,
@@ -245,13 +359,15 @@ export class RagdollBridgeController {
       if (ctx.playerRagdoll.mode === 'GET_UP') {
         const swHit = physics.checkPlayerSweeperHit(state.pos, state.vel, 1.45);
         if (swHit) {
-          ctx.playerRagdoll.interruptGetUp(
+          const interrupted = ctx.playerRagdoll.tryInterruptGetUp(
             swHit.velX,
             swHit.velY,
             swHit.velZ,
             Math.max(2.6, swHit.strength * 3.0)
           );
-          ragdollEngine.playerState.onGround = false;
+          if (interrupted) {
+            ragdollEngine.playerState.onGround = false;
+          }
           ctx.onSpawnImpactFx(swHit.contactX, swHit.contactY, swHit.contactZ, swHit.strength);
           ctx.onCameraImpactVel(-(2.8 + swHit.strength * 1.4));
         }

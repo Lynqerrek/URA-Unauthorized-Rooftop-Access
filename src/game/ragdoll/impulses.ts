@@ -148,7 +148,8 @@ export function applyLimpEntryImpulses(
   slipDirZ: number,
   yaw: number,
   allowAutoGetUp: boolean,
-  wallSlam = false
+  wallSlam = false,
+  diveTackle = false
 ): void {
   const len = Math.hypot(slipDirX, slipDirZ) || 1;
   const dx = slipDirX / len;
@@ -186,7 +187,22 @@ export function applyLimpEntryImpulses(
   const tipOppX = -dz;
   const tipOppZ = dx;
 
-  if (wallSlam) {
+  if (diveTackle) {
+    // GTA 5 mid-air NPC collision: keep forward travel momentum, shoulder-tuck & dive forward over legs
+    ctx.bodies[SEG.CHEST].vel.x += dx * 0.62 + sideX * asymSign * 0.35;
+    ctx.bodies[SEG.CHEST].vel.z += dz * 0.62 + sideZ * asymSign * 0.35;
+    ctx.bodies[SEG.HEAD].vel.x += dx * 0.72 + sideX * asymSign * 0.42;
+    ctx.bodies[SEG.HEAD].vel.z += dz * 0.72 + sideZ * asymSign * 0.42;
+    ctx.bodies[SEG.PELVIS].angVel.set(tipTowardX * 1.45, asymSign * 1.15, tipTowardZ * 1.45);
+    ctx.bodies[SEG.CHEST].angVel.set(tipTowardX * 2.85, asymSign * 1.75, tipTowardZ * 2.85);
+    ctx.bodies[SEG.HEAD].angVel.set(tipTowardX * 2.45, -asymSign * 1.15, tipTowardZ * 2.45);
+    ctx.bodies[SEG.L_UPPER_ARM].angVel.set(tipTowardX * 2.75, -1.15 * asymSign, tipTowardZ * 2.75);
+    ctx.bodies[SEG.R_UPPER_ARM].angVel.set(tipTowardX * 2.35, 1.15 * asymSign, tipTowardZ * 2.35);
+    ctx.bodies[SEG.L_THIGH].angVel.set(tipOppX * (asymSign > 0 ? 2.45 : 1.85), 0, tipOppZ * (asymSign > 0 ? 2.45 : 1.85));
+    ctx.bodies[SEG.R_THIGH].angVel.set(tipOppX * (asymSign > 0 ? 1.85 : 2.45), 0, tipOppZ * (asymSign > 0 ? 1.85 : 2.45));
+    ctx.bodies[SEG.L_SHIN].angVel.set(tipTowardX * 3.15, 0, tipTowardZ * 3.15);
+    ctx.bodies[SEG.R_SHIN].angVel.set(tipTowardX * 2.65, 0, tipTowardZ * 2.65);
+  } else if (wallSlam) {
     // GTA 5 wall-slam crumple: minimal backward rebound off wall, knees buckle straight down & torso/head absorb shock
     ctx.bodies[SEG.PELVIS].vel.set(baseVx * 0.45, -0.55, baseVz * 0.45);
     ctx.bodies[SEG.CHEST].vel.set(
@@ -236,14 +252,15 @@ export function applyLimpEntryImpulses(
   ctx.allowAutoGetUp = allowAutoGetUp;
   ctx.limpTimer = 0;
   ctx.limpSettleTimer = 0;
-  ctx.limpAirTime = nearFloor ? 0 : 0.15;
-  ctx.anyGroundTouched = nearFloor && !wallSlam;
-  ctx.impactStunTimer = wallSlam ? 0.36 : nearFloor ? 0.5 : 0;
+  ctx.limpAirTime = nearFloor && !diveTackle ? 0 : 0.15;
+  ctx.anyGroundTouched =
+    ctx.bodies[SEG.PELVIS].pos.y - pelFloor < 1.08 && !wallSlam && !diveTackle;
+  ctx.impactStunTimer = wallSlam ? 0.36 : diveTackle ? 0.20 : nearFloor ? 0.5 : 0;
   ctx.postStunTimer = 0;
   ctx.getUpTimer = 0;
   ctx.getUpFinishedFlag = false;
   ctx.impactPeakSpeed = 0;
-  ctx.airbornePeakSpeed = nearFloor ? 0 : Math.max(0, -baseVy);
+  ctx.airbornePeakSpeed = nearFloor && !diveTackle ? 0 : Math.max(0, -baseVy);
   ctx.flailSeed = (Math.abs(yaw) * 3.7 + Math.abs(baseVx - baseVz)) % (Math.PI * 2);
   ctx.currentYaw = yaw;
   ctx.lastGroundCheckY = pelFloor;
@@ -547,7 +564,9 @@ export function applyStandingImpulse(
     }
 
     const deficitAdd = !strikeType
-      ? Math.min(0.32, strength * 0.085)
+      ? strength >= 5.25
+        ? Math.max(0.78, Math.min(1.1, strength * 0.19))
+        : Math.min(0.32, strength * 0.085)
       : strikeType === 'JAB'
       ? 0.24
       : isLowLegKick || part === 'L_LEG' || part === 'R_LEG'

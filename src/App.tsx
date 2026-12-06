@@ -50,6 +50,8 @@ const INITIAL_TELEMETRY: HudTelemetry = {
   combatComboCount: 0,
   combatComboDamage: 0,
   combatSlipDir: 0,
+  ragdollMode: null,
+  ragdollVulnerability: 0,
 };
 
 export default function App() {

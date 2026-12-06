@@ -64,6 +64,22 @@ export interface WallCollisionHit {
   minBoxY: number;
 }
 
+export interface AirBangHit {
+  hit: boolean;
+  kind: 'wall' | 'ceiling' | 'door' | 'dummy';
+  dummyKind?: 'post' | 'human';
+  nx: number;
+  ny: number;
+  nz: number;
+  inwardSpeed: number;
+  preVx: number;
+  preVy: number;
+  preVz: number;
+  contactX: number;
+  contactY: number;
+  contactZ: number;
+}
+
 export interface KickObstacleHit {
   hit: boolean;
   t: number;
@@ -103,6 +119,7 @@ export interface DoorCollisionOptions {
   crouching: boolean;
   doorBargeCooldown: number;
   sprintMeter: number;
+  airBangEligible?: boolean;
 }
 
 export interface DoorBargeEvent {
@@ -139,10 +156,13 @@ export interface CharacterSweepParams {
   doorBargeCooldown: number;
   sprintMeter: number;
   preImpactSprintMeter: number;
+  jumpedIntoAir?: boolean;
+  airborneTime?: number;
 }
 
 export interface CharacterSweepResult {
   wallSlamHit: { nx: number; nz: number; inwardSpeed: number } | null;
+  airBangHit: AirBangHit | null;
   doorBargeEvent: DoorBargeEvent | null;
   floor: { y: number; surface: SurfaceType };
   supported: boolean;

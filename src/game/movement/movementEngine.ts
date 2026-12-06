@@ -759,6 +759,8 @@ export class MovementEngine implements MovementRuntimeState {
         doorBargeCooldown: this.doorBargeCooldown,
         sprintMeter: this.sprintMeter,
         preImpactSprintMeter,
+        jumpedIntoAir: this.jumpedIntoAir,
+        airborneTime: this.airborneTime,
       },
       dt
     );
@@ -774,6 +776,20 @@ export class MovementEngine implements MovementRuntimeState {
         sweep.wallSlamHit.nx,
         sweep.wallSlamHit.nz,
         sweep.wallSlamHit.inwardSpeed,
+        ctx.playerRagdoll,
+        ctx.playerRig,
+        ctx.animRuntime,
+        ctx.onCameraImpactVel,
+        ctx.onSpawnImpactFx
+      );
+      return;
+    }
+
+    if (sweep.airBangHit) {
+      this.ragdollBridge.triggerJumpBang(
+        this,
+        this.ragdollEngine,
+        sweep.airBangHit,
         ctx.playerRagdoll,
         ctx.playerRig,
         ctx.animRuntime,

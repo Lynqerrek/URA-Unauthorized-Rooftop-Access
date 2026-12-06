@@ -443,7 +443,7 @@ export class HumanDummyBoxingStance {
 
     // Body shove / walking into dummy / door sweep without punch strikeType
     if (!strikeType) {
-      const bump = THREE.MathUtils.clamp(strength, 0.55, 5.2);
+      const bump = THREE.MathUtils.clamp(strength, 0.55, 6.2);
       const isHeavyShove = bump >= 3.0;
       const alreadyOffBalance =
         tiltAbs > 0.34 ||
@@ -452,7 +452,9 @@ export class HumanDummyBoxingStance {
 
       // Immediate trip only on violent sprint slams, heavy shoves while stumbling, or deep curb trips (~1.7x rarer)
       let tripProb = 0;
-      if (bump >= 4.15) {
+      if (bump >= 5.25) {
+        tripProb = 0.75;
+      } else if (bump >= 4.15) {
         tripProb = 0.32;
       } else if (isHeavyShove) {
         tripProb = alreadyOffBalance || curbUneven ? 0.19 : 0.045;

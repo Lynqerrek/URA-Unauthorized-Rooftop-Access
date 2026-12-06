@@ -7,6 +7,7 @@ export {
   normalizeAngle,
   PHYSICS_CONSTANTS,
   shortestAngleDiff,
+  type AirBangHit,
   type CameraObstacleHit,
   type CharacterSweepParams,
   type CharacterSweepResult,
