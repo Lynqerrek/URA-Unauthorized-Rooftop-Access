@@ -14,7 +14,7 @@ import {
   ActiveHumanoidRagdoll,
   RAGDOLL_RECOVER_DURATION,
   RagdollEngine,
-} from './ragdollEngine';
+} from './ragdoll';
 import {
   ClimbMode,
   ControllerSettings,

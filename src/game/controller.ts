@@ -18,7 +18,7 @@ import {
 import { getPhysiqueModifiers } from './physique';
 import { AnimRuntimeState, createAnimRuntime, updatePlayerAnimation } from './playerAnims';
 import { createPlayerRig, PlayerRig } from './playerModel';
-import { ActiveHumanoidRagdoll, RagdollEngine } from './ragdollEngine';
+import { ActiveHumanoidRagdoll, RagdollEngine } from './ragdoll';
 import { createProceduralTextures, ProceduralTextureSet } from './textures';
 import { ControllerSettings, HudTelemetry, MovementState, SurfaceType } from './types';
 import { createSanAndreasWorld, WorldEnvironment } from './world';

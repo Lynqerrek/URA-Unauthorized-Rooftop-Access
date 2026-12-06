@@ -153,7 +153,7 @@ export interface SwingingDoor {
   maxAngle: number;
 }
 
-import type { ActiveHumanoidRagdoll } from './ragdollEngine';
+import type { ActiveHumanoidRagdoll } from './ragdoll';
 
 export interface FightingDummy {
   id: string;
