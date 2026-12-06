@@ -354,7 +354,47 @@ export class LocomotionController {
     const walkMod = keys.has('AltLeft') || keys.has('AltRight') || state.walkToggle;
     let targetBlendRatio = 0.0;
 
-    if (!hasMoveInput || state.landHardTimer > 0) {
+    if (state.landHardTimer > 0) {
+      const p = THREE.MathUtils.clamp(
+        1 - state.landHardTimer / Math.max(0.01, state.landHardDuration),
+        0,
+        1
+      );
+      if (blockedAgainstWall) {
+        state.moveBlendRatio = 0.0;
+        return 0;
+      }
+      if (p < 0.56) {
+        state.moveBlendRatio =
+          hasMoveInput && !movingBackward
+            ? THREE.MathUtils.damp(state.moveBlendRatio, 1.35, 8, dt)
+            : 0.0;
+        const rollFactor = THREE.MathUtils.lerp(1.0, 0.74, p / 0.56);
+        return state.landRollSpeed * rollFactor;
+      }
+      if (hasMoveInput && !movingBackward) {
+        const exitBlend = state.crouching
+          ? 1.0
+          : walkMod
+          ? 1.0
+          : isSprintingActive
+          ? 2.15
+          : 1.75;
+        const exitSpeed = state.crouching
+          ? LOCOMOTION_CONSTANTS.speeds.crouchForward * fatSpeedMult
+          : walkMod
+          ? LOCOMOTION_CONSTANTS.speeds.walkForward * fatSpeedMult
+          : (isSprintingActive ? 4.35 : 3.25) * fatSpeedMult;
+        const tExit = THREE.MathUtils.smoothstep(p, 0.56, 0.96);
+        state.moveBlendRatio = THREE.MathUtils.lerp(state.moveBlendRatio, exitBlend, tExit);
+        return THREE.MathUtils.lerp(state.landRollSpeed * 0.74, exitSpeed, tExit);
+      }
+      const decelT = THREE.MathUtils.smoothstep(p, 0.56, 0.92);
+      state.moveBlendRatio = 0.0;
+      return state.landRollSpeed * 0.74 * (1 - decelT);
+    }
+
+    if (!hasMoveInput) {
       state.moveBlendRatio = 0.0;
     } else if (blockedAgainstWall) {
       state.moveBlendRatio = THREE.MathUtils.damp(state.moveBlendRatio, 0, 24, dt);
@@ -381,7 +421,7 @@ export class LocomotionController {
     }
 
     let targetSpeed = 0;
-    if (hasMoveInput && !blockedAgainstWall && state.landHardTimer <= 0) {
+    if (hasMoveInput && !blockedAgainstWall) {
       if (state.crouching) {
         const crouchSpd = movingBackward
           ? LOCOMOTION_CONSTANTS.speeds.crouchBackward
@@ -452,7 +492,21 @@ export class LocomotionController {
       const diff = shortestAngleDiff(state.currentRotation, state.skidTargetYaw);
       state.currentRotation = normalizeAngle(state.currentRotation + diff * Math.min(1, 16 * dt));
       targetSpeed *= 0.38;
-    } else if (hasMoveInput && state.landHardTimer <= 0) {
+    } else if (state.landHardTimer > 0) {
+      const rollP = THREE.MathUtils.clamp(
+        1 - state.landHardTimer / Math.max(0.01, state.landHardDuration),
+        0,
+        1
+      );
+      if (rollP >= 0.78 && hasMoveInput && !movingBackward) {
+        state.aimingRotation = camYaw;
+        const angleDiff = shortestAngleDiff(state.currentRotation, state.aimingRotation);
+        state.currentRotation = normalizeAngle(
+          state.currentRotation + angleDiff * Math.min(1, 6.5 * dt)
+        );
+      }
+      animRuntime.turnLean = THREE.MathUtils.damp(animRuntime.turnLean, 0, 14, dt);
+    } else if (hasMoveInput) {
       let desiredYaw = camYaw;
       if (
         (combat.attackModeActive || combat.punchTimer > 0) &&
@@ -581,16 +635,38 @@ export class LocomotionController {
         if (prevVelY < -3.6) {
           ctx.onCameraImpactVel(-(impact * 3.4));
         }
-        if (prevVelY < -6.8) {
-          ctx.onSpawnImpactFx(state.pos.x, floor.y, state.pos.z, impact * 0.8);
+        if (prevVelY < -9.2) {
+          ctx.onSpawnImpactFx(state.pos.x, floor.y, state.pos.z, impact * 0.75);
           state.landHardDuration = THREE.MathUtils.clamp(
-            0.38 + (-prevVelY - 6.8) * 0.04,
-            0.38,
-            0.54
+            0.78 + (-prevVelY - 9.2) * 0.032,
+            0.78,
+            0.92
           );
           state.landHardTimer = state.landHardDuration;
-          state.vel.x *= 0.16;
-          state.vel.z *= 0.16;
+
+          const entryHorizSpeed = Math.hypot(state.vel.x, state.vel.z);
+          const faceDirX = Math.sin(state.currentRotation);
+          const faceDirZ = Math.cos(state.currentRotation);
+          if (entryHorizSpeed > 0.85) {
+            const fwdDot = (state.vel.x * faceDirX + state.vel.z * faceDirZ) / entryHorizSpeed;
+            if (fwdDot > 0.1) {
+              const velYaw = Math.atan2(state.vel.x, state.vel.z);
+              state.currentRotation = velYaw;
+              state.aimingRotation = velYaw;
+            }
+          }
+
+          const rollDirX = Math.sin(state.currentRotation);
+          const rollDirZ = Math.cos(state.currentRotation);
+          const dropBoost = THREE.MathUtils.clamp((-prevVelY - 9.2) * 0.35, 0, 1.45);
+          const rollSpeed = THREE.MathUtils.clamp(
+            Math.max(3.65 + dropBoost * 0.7, entryHorizSpeed * 0.94 + dropBoost * 0.4),
+            3.65,
+            5.85
+          );
+          state.landRollSpeed = rollSpeed;
+          state.vel.x = rollDirX * rollSpeed;
+          state.vel.z = rollDirZ * rollSpeed;
         } else if (prevVelY < -5.6) {
           state.vel.x *= 0.56;
           state.vel.z *= 0.56;

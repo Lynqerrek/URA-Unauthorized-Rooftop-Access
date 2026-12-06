@@ -631,6 +631,8 @@ export class SanAndreasController {
 
     const targetHeight = this.ragdollEngine.playerState.onGround
       ? 0.70
+      : this.movement.state === 'LAND_HARD'
+      ? 1.18
       : this.movement.crouching
       ? 0.98
       : 1.68;

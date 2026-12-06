@@ -41,7 +41,7 @@ const STATE_LABELS: Record<MovementState, string> = {
   CLIMB: 'Ledge Climb',
   CLIMB_VAULT: 'Fence Vault',
   LADDER_CLIMB: 'Ladder Climb',
-  LAND_HARD: 'Hard Landing',
+  LAND_HARD: 'Parkour Roll',
   WALL_SLAM: 'Wall Impact',
   RAGDOLL_FALL: 'Ragdoll',
 };

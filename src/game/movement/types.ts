@@ -122,6 +122,7 @@ export interface MovementRuntimeState {
   skidTargetYaw: number;
   landHardTimer: number;
   landHardDuration: number;
+  landRollSpeed: number;
   landingImpact: number;
   landingImpactSide: number;
   visualStepOffsetY: number;

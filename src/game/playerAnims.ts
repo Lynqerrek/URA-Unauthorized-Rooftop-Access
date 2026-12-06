@@ -360,6 +360,12 @@ const _kickAimVec = new THREE.Vector3();
 const _bagGravLocal = new THREE.Vector3();
 const _bagVelLocal = new THREE.Vector3();
 const _bagAccLocal = new THREE.Vector3();
+const _rollAxisX = new THREE.Vector3(1, 0, 0);
+const _rollTiltEuler = new THREE.Euler();
+const _rollTiltQ = new THREE.Quaternion();
+const _rollSpinQ = new THREE.Quaternion();
+const _rollFinalQ = new THREE.Quaternion();
+const _rollOutEuler = new THREE.Euler();
 const _lKinetic: FootKineticSample = {
   localX: 0,
   localZ: 0,
@@ -857,6 +863,12 @@ export function updatePlayerAnimation(
       s === 'FALL' ||
       s === 'EXHAUSTED' ||
       s === 'EXHAUSTED_WALK';
+    if (prev === 'LAND_HARD' && state !== 'LAND_HARD') {
+      const wrapPi = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+      joints.rollPivot.rotation.x = wrapPi(joints.rollPivot.rotation.x);
+      joints.rollPivot.rotation.y = wrapPi(joints.rollPivot.rotation.y);
+      joints.rollPivot.rotation.z = wrapPi(joints.rollPivot.rotation.z);
+    }
     let transDur = 0.24;
     if (
       state === 'JUMP_LAUNCH' ||
@@ -865,6 +877,8 @@ export function updatePlayerAnimation(
       state === 'WALL_SLAM'
     ) {
       transDur = state === 'WALL_SLAM' ? 0.05 : 0.08;
+    } else if (prev === 'LAND_HARD') {
+      transDur = 0.16;
     } else if (state === 'CLIMB' || state === 'CLIMB_VAULT') {
       transDur = 0.09;
     } else if ((prev === 'WALK' && state === 'RUN') || (prev === 'RUN' && state === 'WALK')) {
@@ -911,7 +925,6 @@ export function updatePlayerAnimation(
   let blendLambda = 16;
   let climbHandWeight = 0;
   let climbHandPitch = 0;
-  let landHandBraceWeight = 0;
   let useDirectRagdollOrientation = false;
   let useDirectRagdollHeight = false;
 
@@ -2001,33 +2014,73 @@ export function updatePlayerAnimation(
     }
 
     case 'LAND_HARD': {
-      // Heavy ground-bracing impact drop with palm floor contact & elastic body rebound (zero sumo splay!)
-      const totalDur = Math.max(0.32, landHardDuration);
-      const recovery = THREE.MathUtils.clamp(anim.stateTime / totalDur, 0, 1);
-      const dip = Math.sin(Math.pow(recovery, 0.44) * Math.PI);
-      TARGET.pelvisY = -0.44 * dip;
-      TARGET.spinePitch = 0.72 * dip;
-      TARGET.chestPitch = 0.26 * dip;
-      TARGET.headPitch = -0.34 * dip;
-      TARGET.lHipX = -0.94 * dip;
-      TARGET.lHipY = 0.025;
-      TARGET.lHipZ = 0.015;
-      TARGET.lKneeX = 1.48 * dip;
-      TARGET.lFootX = -0.26 * dip;
-      TARGET.rHipX = -0.84 * dip;
-      TARGET.rHipY = -0.025;
-      TARGET.rHipZ = -0.015;
-      TARGET.rKneeX = 1.38 * dip;
-      TARGET.rFootX = -0.24 * dip;
-      TARGET.lShoulderX = -0.88 * dip;
-      TARGET.lShoulderZ = latFlare + 0.12 * dip;
-      TARGET.lElbowX = -0.22 - 0.16 * dip;
-      TARGET.rShoulderX = -0.88 * dip;
-      TARGET.rShoulderZ = -latFlare - 0.12 * dip;
-      TARGET.rElbowX = -0.22 - 0.16 * dip;
-      landHandBraceWeight = THREE.MathUtils.clamp(dip * 0.85, 0, 0.82);
-      blendLambda = 26;
-      footIkMode = 'STAND';
+      // GTA V-style diagonal right-shoulder parkour roll & staggered athletic step-out
+      const totalDur = Math.max(0.45, landHardDuration);
+      const p = THREE.MathUtils.clamp(anim.stateTime / totalDur, 0, 1);
+
+      const u = THREE.MathUtils.clamp(p / 0.86, 0, 1);
+      const rollFrac = u + 0.12 * Math.sin(Math.PI * u) - 0.08 * Math.sin(2 * Math.PI * u);
+      const rollAngle = rollFrac * Math.PI * 2;
+
+      const tiltEnv = Math.sin(THREE.MathUtils.clamp(p / 0.84, 0, 1) * Math.PI);
+      const tiltRoll = 0.34 * tiltEnv;
+      const tiltYaw = 0.26 * tiltEnv;
+
+      _rollTiltEuler.set(0, tiltYaw, tiltRoll, 'YXZ');
+      _rollTiltQ.setFromEuler(_rollTiltEuler);
+      _rollSpinQ.setFromAxisAngle(_rollAxisX, rollAngle);
+      _rollFinalQ.multiplyQuaternions(_rollTiltQ, _rollSpinQ);
+      _rollOutEuler.setFromQuaternion(_rollFinalQ, 'XYZ');
+
+      useDirectRagdollOrientation = true;
+      TARGET.rollPivotX = _rollOutEuler.x;
+      TARGET.rollPivotYRot = _rollOutEuler.y;
+      TARGET.rollPivotZ = _rollOutEuler.z;
+
+      const dropIn = THREE.MathUtils.smoothstep(p, 0.0, 0.16);
+      const riseUp = THREE.MathUtils.smoothstep(p, 0.56, 0.92);
+      TARGET.rollPivotY = THREE.MathUtils.lerp(THREE.MathUtils.lerp(0.94, 0.37, dropIn), 0.94, riseUp);
+      useDirectRagdollHeight = p < 0.78;
+
+      const reach = Math.sin(THREE.MathUtils.clamp(p / 0.24, 0, 1) * Math.PI);
+      const tuck =
+        THREE.MathUtils.smoothstep(p, 0.04, 0.22) *
+        (1 - THREE.MathUtils.smoothstep(p, 0.56, 0.80));
+      const exitLunge =
+        THREE.MathUtils.smoothstep(p, 0.56, 0.76) *
+        (1 - THREE.MathUtils.smoothstep(p, 0.84, 1.0));
+      const settle = THREE.MathUtils.smoothstep(p, 0.82, 1.0);
+
+      TARGET.spinePitch = 0.76 * tuck + 0.34 * exitLunge + 0.04 * (1 - settle);
+      TARGET.spineYaw = 0.18 * tuck - 0.08 * exitLunge;
+      TARGET.chestPitch = 0.56 * tuck + 0.14 * exitLunge;
+      TARGET.chestYaw = 0.16 * tuck;
+      TARGET.chestRoll = 0.12 * tuck;
+      TARGET.headPitch = 0.72 * tuck - 0.14 * exitLunge;
+      TARGET.headYaw = 0.56 * tuck - 0.08 * exitLunge;
+
+      // Right arm reaches diagonally down-forward to guide entry, then tucks tight; left arm tucks across chest/shin
+      TARGET.rShoulderX = -1.32 * reach * (1 - tuck * 0.65) - 1.04 * tuck - 0.42 * exitLunge;
+      TARGET.rShoulderZ = -latFlare + 0.16 * reach - 0.08 * tuck - 0.06 * exitLunge;
+      TARGET.rElbowX = -0.22 - 0.26 * reach - 1.56 * tuck - 0.38 * exitLunge;
+
+      TARGET.lShoulderX = -0.82 * reach * (1 - tuck * 0.6) - 0.98 * tuck - 0.54 * exitLunge;
+      TARGET.lShoulderZ = latFlare + 0.12 * reach + 0.1 * tuck + 0.06 * exitLunge;
+      TARGET.lElbowX = -0.22 - 1.15 * reach * (1 - tuck * 0.5) - 1.6 * tuck - 0.46 * exitLunge;
+
+      // Deep knee tuck into chest, unfurling into GTA V's staggered left-foot-forward pop-up
+      TARGET.lHipX = -0.82 * reach * (1 - tuck * 0.7) - 1.72 * tuck - 0.96 * exitLunge;
+      TARGET.lHipZ = 0.08 * tuck + 0.04 * exitLunge;
+      TARGET.lKneeX = 0.06 + 1.38 * reach * (1 - tuck * 0.7) + 2.18 * tuck + 1.44 * exitLunge;
+      TARGET.lFootX = 0.28 * tuck - 0.24 * exitLunge;
+
+      TARGET.rHipX = -0.74 * reach * (1 - tuck * 0.7) - 1.6 * tuck - 0.36 * exitLunge;
+      TARGET.rHipZ = -0.06 * tuck - 0.04 * exitLunge;
+      TARGET.rKneeX = 0.06 + 1.24 * reach * (1 - tuck * 0.7) + 2.1 * tuck + 0.94 * exitLunge;
+      TARGET.rFootX = 0.28 * tuck + 0.18 * exitLunge;
+
+      blendLambda = 28;
+      footIkMode = p >= 0.78 ? 'STAND' : 'NONE';
       break;
     }
 
@@ -2403,9 +2456,13 @@ export function updatePlayerAnimation(
   }
 
   const landDip = anim.landSpring;
-  if (Math.abs(landDip) > 0.003 && (footIkMode === 'STAND' || footIkMode === 'GAIT')) {
+  if (
+    Math.abs(landDip) > 0.003 &&
+    state !== 'LAND_HARD' &&
+    (footIkMode === 'STAND' || footIkMode === 'GAIT')
+  ) {
     const isCrouchingState = state === 'CROUCH_IDLE' || state === 'CROUCH_WALK';
-    const scale = isCrouchingState ? 0.32 : state === 'LAND_HARD' ? 0.48 : 1.0;
+    const scale = isCrouchingState ? 0.32 : 1.0;
     const imp = landDip * scale;
     const posImp = Math.max(0, imp);
     TARGET.pelvisY -= imp * 0.24;
@@ -4624,40 +4681,6 @@ export function updatePlayerAnimation(
       climbHandWeight,
       climbHandPitch
     );
-  } else if (landHandBraceWeight > 0.02 && state === 'LAND_HARD') {
-    joints.root.updateMatrixWorld(true);
-    _fwdVec.set(0, 0, 1).applyQuaternion(joints.root.quaternion);
-    _sideVec.set(1, 0, 0).applyQuaternion(joints.root.quaternion);
-    const rx = joints.root.position.x;
-    const rz = joints.root.position.z;
-    const lPalmX = rx + _fwdVec.x * 0.34 + _sideVec.x * 0.24;
-    const lPalmZ = rz + _fwdVec.z * 0.34 + _sideVec.z * 0.24;
-    const rPalmX = rx + _fwdVec.x * 0.34 - _sideVec.x * 0.24;
-    const rPalmZ = rz + _fwdVec.z * 0.34 - _sideVec.z * 0.24;
-    const lFloor = sampleSurfaceHeight ? sampleSurfaceHeight(lPalmX, lPalmZ, physicsWorldY) : playerWorldY;
-    const rFloor = sampleSurfaceHeight ? sampleSurfaceHeight(rPalmX, rPalmZ, physicsWorldY) : playerWorldY;
-    _lhTargetWorld.set(lPalmX, Math.max(playerWorldY, lFloor) + 0.048, lPalmZ);
-    _rhTargetWorld.set(rPalmX, Math.max(playerWorldY, rFloor) + 0.048, rPalmZ);
-    applyTwoBoneArmIK(
-      joints.chest,
-      joints.leftShoulder,
-      joints.leftElbow,
-      joints.leftHand,
-      _lhTargetWorld,
-      1,
-      landHandBraceWeight,
-      -1.15
-    );
-    applyTwoBoneArmIK(
-      joints.chest,
-      joints.rightShoulder,
-      joints.rightElbow,
-      joints.rightHand,
-      _rhTargetWorld,
-      -1,
-      landHandBraceWeight,
-      -1.15
-    );
   } else if (anim.doorReachWeight > 0.005 && canReachDoor) {
     joints.root.updateMatrixWorld(true);
     const isLeft = anim.doorReachSide === 1;
@@ -5418,8 +5441,8 @@ export function updatePlayerAnimation(
     if (!canReachDoor) anim.doorReachWeight = 0;
   }
 
-  // 3b) Post-FK ragdoll real surface contact solver (prevents underground clipping while preserving physical bounce)
-  if (state === 'RAGDOLL_FALL') {
+  // 3b) Post-FK ragdoll & parkour-roll real surface contact solver (prevents underground clipping)
+  if (state === 'RAGDOLL_FALL' || (state === 'LAND_HARD' && footIkMode === 'NONE')) {
     joints.root.updateMatrixWorld(true);
     let maxPenetration = -Infinity;
     const floorRefY = sampleSurfaceHeight
@@ -5449,8 +5472,11 @@ export function updatePlayerAnimation(
     checkPart(joints.leftFoot, 0.052);
     checkPart(joints.rightFoot, 0.052);
 
-    const recProg = ragdollRecoverTime / Math.max(0.5, ragdollRecoverDuration);
-    if (maxPenetration > 0 || (ragdollOnGround && recProg < 0.44)) {
+    const forceGroundSnap =
+      state === 'RAGDOLL_FALL' &&
+      ragdollOnGround &&
+      ragdollRecoverTime / Math.max(0.5, ragdollRecoverDuration) < 0.44;
+    if (maxPenetration > 0 || forceGroundSnap) {
       joints.rollPivot.position.y += maxPenetration;
       joints.root.updateMatrixWorld(true);
     }

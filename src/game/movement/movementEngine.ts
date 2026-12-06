@@ -77,7 +77,8 @@ export class MovementEngine implements MovementRuntimeState {
   public skidTimer = 0;
   public skidTargetYaw = 0;
   public landHardTimer = 0;
-  public landHardDuration = 0.38;
+  public landHardDuration = 0.84;
+  public landRollSpeed = 0;
   public landingImpact = 0;
   public landingImpactSide = 0;
   public visualStepOffsetY = 0;
@@ -199,6 +200,7 @@ export class MovementEngine implements MovementRuntimeState {
     this.climbTimer = 0;
     this.skidTimer = 0;
     this.landHardTimer = 0;
+    this.landRollSpeed = 0;
     this.landingImpact = 0;
     this.landingImpactSide = 0;
     this.visualStepOffsetY = 0;
@@ -480,7 +482,18 @@ export class MovementEngine implements MovementRuntimeState {
 
     // 1. Camera-relative directional input & wall-slide contact
     const dir = this.locomotion.resolveDirectionalInput(this, ctx.keys, ctx.camYaw);
-    const wall = this.locomotion.resolveWallContact(this, this.physics, dir);
+    const rollDirX = Math.sin(this.currentRotation);
+    const rollDirZ = Math.cos(this.currentRotation);
+    const wallQueryDir =
+      this.landHardTimer > 0
+        ? {
+            ...dir,
+            hasMoveInput: true,
+            desiredDirX: rollDirX,
+            desiredDirZ: rollDirZ,
+          }
+        : dir;
+    const wall = this.locomotion.resolveWallContact(this, this.physics, wallQueryDir);
     const {
       desiredDirX,
       desiredDirZ,
@@ -697,15 +710,30 @@ export class MovementEngine implements MovementRuntimeState {
     });
 
     // 9. Horizontal Velocity Integration
+    const rollActive = this.landHardTimer > 0;
+    const rollProg = rollActive
+      ? THREE.MathUtils.clamp(1 - this.landHardTimer / Math.max(0.01, this.landHardDuration), 0, 1)
+      : 0;
+    const steerRollExit = rollActive && rollProg >= 0.78 && dir.hasMoveInput && !dir.movingBackward;
+    const moveDirX = rollActive
+      ? steerRollExit
+        ? dir.desiredDirX
+        : desiredDirX
+      : desiredDirX;
+    const moveDirZ = rollActive
+      ? steerRollExit
+        ? dir.desiredDirZ
+        : desiredDirZ
+      : desiredDirZ;
     this.physics.integrateHorizontalVelocity(
       this.vel,
       {
         grounded: this.grounded,
         blockedAgainstWall,
-        hasMoveInput: dir.hasMoveInput,
+        hasMoveInput: dir.hasMoveInput || rollActive,
         skidActive: this.skidTimer > 0,
-        desiredDirX,
-        desiredDirZ,
+        desiredDirX: moveDirX,
+        desiredDirZ: moveDirZ,
         targetSpeed,
         currentHorizSpeed,
         punchLungeVelX: this.combat.punchLungeVelX,

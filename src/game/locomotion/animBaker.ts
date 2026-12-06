@@ -304,7 +304,7 @@ export function evaluateClipFrame(
     physicsWorldY: effectivePhysicsY,
     landingImpact: 0,
     landingImpactSide: 0,
-    landHardDuration: 0.42,
+    landHardDuration: 0.84,
     ragdollDirX: fwdX,
     ragdollDirZ: fwdZ,
     ragdollOnGround: false,
