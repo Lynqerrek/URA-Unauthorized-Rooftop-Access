@@ -177,16 +177,16 @@ export class StaminaSprintController {
     }
   ): void {
     const { climbDir, staminaDrainMult, infiniteStamina, dt } = params;
-    if (climbDir === 0) {
-      state.stamina = Math.min(MAX_STAMINA, state.stamina + 14.0 * dt);
-      return;
-    }
-
     const isLadderSprintActive =
-      state.exhaustedTimer <= 0 && (state.sprintHeld || state.sprintMeter >= 1.0);
+      climbDir !== 0 &&
+      state.exhaustedTimer <= 0 &&
+      (state.sprintHeld || state.sprintMeter >= 1.0);
 
     if (isLadderSprintActive && !infiniteStamina) {
       this.applySprintStaminaDrain(state, staminaDrainMult, dt);
+    } else {
+      const regen = climbDir === 0 ? 14.0 : 7.5;
+      state.stamina = Math.min(MAX_STAMINA, state.stamina + regen * dt);
     }
   }
 
