@@ -40,12 +40,40 @@ export function sampleLocalGround(
   z: number,
   refY: number,
   maxStepUp = 0.36,
-  supportRadius = 0.04
+  supportRadius = 0.04,
+  outSlopeNormal?: { ny: number; nz: number }
 ): number {
   let maxFloor = ctx.baseGroundSampler ? ctx.baseGroundSampler(x, z) : 0.02;
+  if (outSlopeNormal) {
+    outSlopeNormal.ny = 1;
+    outSlopeNormal.nz = 0;
+  }
   const rSq = supportRadius * supportRadius;
   for (let i = 0; i < ctx.nearbyColliders.length; i++) {
     const box = ctx.nearbyColliders[i];
+    if (box.stairRamp) {
+      const ramp = box.stairRamp;
+      if (
+        x >= ramp.minX - supportRadius &&
+        x <= ramp.maxX + supportRadius &&
+        z >= ramp.minZ - supportRadius &&
+        z <= ramp.maxZ + supportRadius
+      ) {
+        const spanZ = Math.max(0.01, ramp.maxZ - ramp.minZ);
+        const t = THREE.MathUtils.clamp((ramp.maxZ - z) / spanZ, 0, 1);
+        const rampY = THREE.MathUtils.lerp(ramp.startY, ramp.endY, t);
+        if (rampY <= refY + maxStepUp && rampY > maxFloor) {
+          maxFloor = rampY;
+          if (outSlopeNormal) {
+            const slope = (ramp.endY - ramp.startY) / spanZ;
+            const invLen = 1 / Math.sqrt(1 + slope * slope);
+            outSlopeNormal.ny = invLen;
+            outSlopeNormal.nz = slope * invLen;
+          }
+        }
+      }
+    }
+    if (box.isStairStep) continue;
     const cx = THREE.MathUtils.clamp(x, box.minX, box.maxX);
     const cz = THREE.MathUtils.clamp(z, box.minZ, box.maxZ);
     const dx = x - cx;
@@ -53,6 +81,10 @@ export function sampleLocalGround(
     if (dx * dx + dz * dz <= rSq) {
       if (box.maxY <= refY + maxStepUp && box.maxY > maxFloor) {
         maxFloor = box.maxY;
+        if (outSlopeNormal) {
+          outSlopeNormal.ny = 1;
+          outSlopeNormal.nz = 0;
+        }
       }
     }
   }
@@ -72,6 +104,7 @@ export function resolveHorizontalStandClearance(
   for (let pass = 0; pass < 2; pass++) {
     for (let i = 0; i < ctx.nearbyColliders.length; i++) {
       const box = ctx.nearbyColliders[i];
+      if (box.isStairStep) continue;
       if (box.maxY <= floorY + 0.32 || box.minY >= floorY + 1.82) continue;
       const cx = THREE.MathUtils.clamp(rx, box.minX, box.maxX);
       const cz = THREE.MathUtils.clamp(rz, box.minZ, box.maxZ);
@@ -164,6 +197,7 @@ export function resolveCylinderObstacle(
       const pen = minD - d;
       b.pos.x += nx * pen * bodyResScale;
       b.pos.z += nz * pen * bodyResScale;
+      b.touchedCollider = true;
       const into = b.vel.x * nx + b.vel.z * nz;
       if (into < 0) {
         b.vel.x -= (1.05 * bodyResScale) * into * nx;
@@ -171,6 +205,7 @@ export function resolveCylinderObstacle(
         if (-into > maxInto) {
           maxInto = -into;
         }
+        recordRagdollImpact(ctx, b, -into);
       }
       pushX -= nx * pen;
       pushZ -= nz * pen;
@@ -178,6 +213,22 @@ export function resolveCylinderObstacle(
     }
   }
   return hadHit ? { pushX, pushZ, speed: maxInto } : null;
+}
+
+function recordRagdollImpact(
+  ctx: RagdollInternalContext,
+  b: RigidSegment,
+  inwardSpeed: number
+): void {
+  if (ctx.mode !== 'LIMP' && ctx.mode !== 'GET_UP') return;
+  const isCore =
+    b === ctx.bodies[SEG.PELVIS] ||
+    b === ctx.bodies[SEG.CHEST] ||
+    b === ctx.bodies[SEG.HEAD];
+  const weighted = inwardSpeed * (isCore ? 1.0 : 0.88);
+  if (weighted > 4.2 && weighted > ctx.impactPeakSpeed) {
+    ctx.impactPeakSpeed = weighted;
+  }
 }
 
 export function sampleBodySupportHeight(
@@ -413,8 +464,9 @@ function solveProbeWorldContact(
   const wy = b.pos.y + ctx._rA.y;
   const wz = b.pos.z + ctx._rA.z;
 
-  // 1. Floor contact (tight step-up prevents mid-air snapping; ACTIVE_STAND shins allow 0.30m stair climbs)
-  const prevProbeY = b.prevPos.y + ctx._rA.y;
+  // 1. Floor & stair ramp contact (measure from probe bottom so spheres never snap up 14-22cm onto higher steps)
+  const prevBottomY = b.prevPos.y + ctx._rA.y - rad;
+  const curBottomY = wy - rad;
   const isStandFoot =
     ctx.mode === 'ACTIVE_STAND' &&
     (b === ctx.bodies[SEG.L_SHIN] || b === ctx.bodies[SEG.R_SHIN]);
@@ -422,43 +474,57 @@ function solveProbeWorldContact(
     ctx,
     wx,
     wz,
-    Math.max(wy, prevProbeY),
-    isStandFoot ? 0.30 : 0.08,
-    isStandFoot ? 0.08 : 0.03
+    Math.max(curBottomY, prevBottomY),
+    isStandFoot ? 0.30 : 0.045,
+    isStandFoot ? 0.08 : 0.03,
+    ctx._floorNormalTmp
   );
-  if (wy - rad < floorY) {
-    const pen = floorY + rad - wy;
+  const fnY = ctx._floorNormalTmp.ny;
+  const fnZ = ctx._floorNormalTmp.nz;
+  const distAboveFloorPlane = (wy - floorY) * fnY;
+  if (distAboveFloorPlane < rad) {
+    const pen = rad - distAboveFloorPlane;
     b.touchedGround = true;
 
-    if (recordImpact && ctx.mode === 'LIMP') {
-      const downSpd = Math.max(-b.preVel.y, -ctx._comVel.y);
-      if (downSpd > ctx.impactPeakSpeed) {
-        ctx.impactPeakSpeed = downSpd;
+    if (recordImpact && (ctx.mode === 'LIMP' || ctx.mode === 'GET_UP')) {
+      const probeInward = -(b.preVel.y * fnY + b.preVel.z * fnZ);
+      const comInward = -(ctx._comVel.y * fnY + ctx._comVel.z * fnZ);
+      recordRagdollImpact(ctx, b, probeInward);
+      if (comInward > 4.2 && comInward > ctx.impactPeakSpeed) {
+        ctx.impactPeakSpeed = comInward;
       }
     }
 
-    applyWorldPushToPoint(ctx, b, ctx._rA, 0, 1, 0, pen);
+    applyWorldPushToPoint(ctx, b, ctx._rA, 0, fnY, fnZ, pen);
   }
 
-  // 2. Nearby box walls/obstacles
+  // 2. Nearby box walls/obstacles (skip individual stair risers inside stairRamp corridor; bevel top 6cm lip)
   for (let i = 0; i < ctx.nearbyColliders.length; i++) {
     const box = ctx.nearbyColliders[i];
+    if (box.isStairStep && wy >= box.minY - 0.05) {
+      continue;
+    }
     if (wy + rad <= box.minY || wy - rad >= box.maxY) continue;
     if (wy - rad >= box.maxY - 0.045) continue;
     if (isStandFoot && box.maxY <= ctx.lastGroundCheckY + 0.32) continue;
 
     const cx = THREE.MathUtils.clamp(wx, box.minX, box.maxX);
     const cz = THREE.MathUtils.clamp(wz, box.minZ, box.maxZ);
+    const bevelTop = wy >= box.maxY - 0.06;
+    const cy = bevelTop ? THREE.MathUtils.clamp(wy, box.minY, box.maxY) : wy;
     const dx = wx - cx;
+    const dy = wy - cy;
     const dz = wz - cz;
-    const dSq = dx * dx + dz * dz;
+    const dSq = dx * dx + dy * dy + dz * dz;
     if (dSq < rad * rad) {
       let nx = 0;
+      let ny = 0;
       let nz = 0;
       let pen = 0;
       if (dSq > 1e-8) {
         const d = Math.sqrt(dSq);
         nx = dx / d;
+        ny = dy / d;
         nz = dz / d;
         pen = rad - d;
       } else {
@@ -474,14 +540,17 @@ function solveProbeWorldContact(
         pen = rad + m;
       }
 
-      if (recordImpact && ctx.mode === 'LIMP') {
-        const inwardSpd = -(b.preVel.x * nx + b.preVel.z * nz);
-        if (inwardSpd > 5.2 && inwardSpd > ctx.impactPeakSpeed) {
-          ctx.impactPeakSpeed = inwardSpd;
+      b.touchedCollider = true;
+      if (recordImpact && (ctx.mode === 'LIMP' || ctx.mode === 'GET_UP')) {
+        const inwardSpd = -(b.preVel.x * nx + b.preVel.y * ny + b.preVel.z * nz);
+        const comInward = -(ctx._comVel.x * nx + ctx._comVel.y * ny + ctx._comVel.z * nz);
+        recordRagdollImpact(ctx, b, inwardSpd);
+        if (comInward > 4.2 && comInward > ctx.impactPeakSpeed) {
+          ctx.impactPeakSpeed = comInward;
         }
       }
 
-      applyWorldPushToPoint(ctx, b, ctx._rA, nx, 0, nz, pen);
+      applyWorldPushToPoint(ctx, b, ctx._rA, nx, ny, nz, pen);
     }
   }
 
@@ -509,6 +578,7 @@ function solveProbeWorldContact(
     const minDist = rad + door.thickness * 0.5;
 
     if (dist < minDist) {
+      b.touchedCollider = true;
       const sideSign = relX * normX + relZ * normZ >= 0 ? 1 : -1;
       const nx = dist > 1e-5 ? dx / dist : normX * sideSign;
       const nz = dist > 1e-5 ? dz / dist : normZ * sideSign;
@@ -516,6 +586,11 @@ function solveProbeWorldContact(
       const pushAlongNorm = -(nx * normX + nz * normZ);
       const leverage = Math.max(0.28, rProj);
       const doorVelIntoBody = door.angularVel * rProj * (nx * normX + nz * normZ);
+
+      if (recordImpact && (ctx.mode === 'LIMP' || ctx.mode === 'GET_UP')) {
+        const inwardSpd = -(b.preVel.x * nx + b.preVel.z * nz) + Math.max(0, doorVelIntoBody);
+        recordRagdollImpact(ctx, b, inwardSpd);
+      }
 
       let swung = false;
       if (rProj > 0.12 && Math.abs(pushAlongNorm) > 0.2) {
@@ -578,13 +653,21 @@ function solveProbeWorldContact(
 
   // 3. Arena perimeter bounds (matches world.ts perimeter walls at ±48, inner face ±47.4)
   if (wx < -47.35 + rad) {
+    b.touchedCollider = true;
+    if (recordImpact) recordRagdollImpact(ctx, b, -b.preVel.x);
     applyWorldPushToPoint(ctx, b, ctx._rA, 1, 0, 0, -47.35 + rad - wx);
   } else if (wx > 47.35 - rad) {
+    b.touchedCollider = true;
+    if (recordImpact) recordRagdollImpact(ctx, b, b.preVel.x);
     applyWorldPushToPoint(ctx, b, ctx._rA, -1, 0, 0, wx - (47.35 - rad));
   }
   if (wz < -47.35 + rad) {
+    b.touchedCollider = true;
+    if (recordImpact) recordRagdollImpact(ctx, b, -b.preVel.z);
     applyWorldPushToPoint(ctx, b, ctx._rA, 0, 0, 1, -47.35 + rad - wz);
   } else if (wz > 47.35 - rad) {
+    b.touchedCollider = true;
+    if (recordImpact) recordRagdollImpact(ctx, b, b.preVel.z);
     applyWorldPushToPoint(ctx, b, ctx._rA, 0, 0, -1, wz - (47.35 - rad));
   }
 }
@@ -614,6 +697,7 @@ export function resolveSweeperGeometryContacts(ctx: RagdollInternalContext): voi
       const dist = Math.hypot(dx, dy, dz);
       const minD = b.radius + barRad;
       if (dist < minD) {
+        b.touchedCollider = true;
         const tanSign = sw.angularSpeed >= 0 ? 1 : -1;
         const tanX = -Math.sin(sw.angle) * tanSign * (proj >= 0 ? 1 : -1);
         const tanZ = -Math.cos(sw.angle) * tanSign * (proj >= 0 ? 1 : -1);
@@ -621,6 +705,11 @@ export function resolveSweeperGeometryContacts(ctx: RagdollInternalContext): voi
         const ny = dist > 1e-4 ? dy / dist : 0;
         const nz = dist > 1e-4 ? dz / dist : tanZ;
         const pen = minD - dist;
+        const tipSpd = Math.abs(sw.angularSpeed * proj);
+        const barVx = tanX * tipSpd;
+        const barVz = tanZ * tipSpd;
+        const relInward = -((b.preVel.x - barVx) * nx + b.preVel.y * ny + (b.preVel.z - barVz) * nz);
+        recordRagdollImpact(ctx, b, relInward);
         b.pos.x += nx * pen;
         b.pos.y += ny * pen;
         b.pos.z += nz * pen;
@@ -659,6 +748,7 @@ export function applySweeperImpulses(ctx: RagdollInternalContext): void {
         const tanZ = -Math.cos(sw.angle) * tanSign;
         const tipSpd = Math.abs(sw.angularSpeed * proj);
         const intoArm = b.vel.x * tanX + b.vel.z * tanZ;
+        recordRagdollImpact(ctx, b, tipSpd - intoArm);
         if (intoArm < tipSpd * 0.92) {
           const kick = tipSpd * 1.05 - intoArm;
           b.vel.x += tanX * kick * 0.65;

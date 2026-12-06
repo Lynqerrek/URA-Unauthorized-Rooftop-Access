@@ -33,6 +33,8 @@ export class RagdollEngine {
     dirX: 1,
     dirZ: 0,
     damageArmed: false,
+    impactDamageCooldown: 0,
+    impactFxCooldown: 0,
     lastImpactFloorY: 0,
     airborneSinceImpactTime: 0,
     peakDownSpeed: 0,
@@ -90,6 +92,8 @@ export class RagdollEngine {
     this.playerState.impactSpeed = 0;
     this.playerState.startY = 0;
     this.playerState.damageArmed = false;
+    this.playerState.impactDamageCooldown = 0;
+    this.playerState.impactFxCooldown = 0;
     this.playerState.lastImpactFloorY = 0;
     this.playerState.airborneSinceImpactTime = 0;
     this.playerState.peakDownSpeed = 0;
@@ -125,8 +129,9 @@ export class RagdollEngine {
     this.playerState.recoverDuration = RAGDOLL_RECOVER_DURATION;
     this.playerState.impactSpeed = 0;
     this.playerState.startY = pos.y;
-    // If damage/wall-bang was already applied at entry, lock until body drops onto a genuinely lower floor
     this.playerState.damageArmed = !damageAlreadyApplied;
+    this.playerState.impactDamageCooldown = damageAlreadyApplied ? 0.28 : 0;
+    this.playerState.impactFxCooldown = damageAlreadyApplied ? 0.16 : 0;
     this.playerState.lastImpactFloorY = pos.y;
     this.playerState.airborneSinceImpactTime = damageAlreadyApplied ? 0 : 0.35;
     this.playerState.peakDownSpeed = damageAlreadyApplied ? 0 : Math.max(0, -fallVelY);
@@ -201,38 +206,46 @@ export class RagdollEngine {
     );
     rotationRef.surface = ragFloor.surface;
     const pelClearance = this.pelvisTmp.y - ragFloor.y;
+    const ragClearanceGrounded = playerRagdoll.isGrounded() && pelClearance <= 0.65;
     const ragIsAirborne = !playerRagdoll.isGrounded() && pelClearance > 0.65;
 
-    if (this.playerState.damageArmed) {
-      if (!playerRagdoll.isGrounded() || vel.y < -2.0) {
-        this.playerState.peakDownSpeed = Math.max(this.playerState.peakDownSpeed, -vel.y);
-      }
-    } else if (ragIsAirborne && this.pelvisTmp.y < this.playerState.lastImpactFloorY - 0.85) {
-      // Only re-arm fall damage after tumbling off an elevated surface into a lower freefall
+    if (this.playerState.impactDamageCooldown > 0) {
+      this.playerState.impactDamageCooldown = Math.max(0, this.playerState.impactDamageCooldown - dt);
+    }
+    if (this.playerState.impactFxCooldown > 0) {
+      this.playerState.impactFxCooldown = Math.max(0, this.playerState.impactFxCooldown - dt);
+    }
+
+    if (ragIsAirborne || vel.y < -3.5) {
       this.playerState.airborneSinceImpactTime += dt;
       this.playerState.peakDownSpeed = Math.max(this.playerState.peakDownSpeed, -vel.y);
-      if (this.playerState.airborneSinceImpactTime >= 0.25 && this.playerState.peakDownSpeed > 8.0) {
-        this.playerState.damageArmed = true;
-      }
-    } else if (!ragIsAirborne) {
+    }
+
+    const peakSlap = playerRagdoll.consumeImpactPeakSpeed();
+    const groundedDownSpeed = ragClearanceGrounded ? this.playerState.peakDownSpeed : 0;
+    const totalImpactSpeed = Math.max(peakSlap, groundedDownSpeed);
+
+    if (totalImpactSpeed > 10.5 && this.playerState.impactDamageCooldown <= 0) {
+      callbacks.onFallDamage(totalImpactSpeed, ragFloor.surface);
+      this.playerState.impactDamageCooldown = 0.28;
+      this.playerState.lastImpactFloorY = ragFloor.y;
       this.playerState.airborneSinceImpactTime = 0;
       this.playerState.peakDownSpeed = 0;
     }
 
-    const peakSlap = playerRagdoll.consumeImpactPeakSpeed();
-    if (peakSlap > 4.2) {
-      const totalImpactSpeed = Math.max(peakSlap, this.playerState.peakDownSpeed);
-      if (this.playerState.damageArmed) {
-        callbacks.onFallDamage(totalImpactSpeed, ragFloor.surface);
-        this.playerState.damageArmed = false;
-        this.playerState.lastImpactFloorY = ragFloor.y;
-        this.playerState.airborneSinceImpactTime = 0;
-        this.playerState.peakDownSpeed = 0;
-      }
-      if (!this.playerState.onGround || totalImpactSpeed > 7.5) {
-        const slapScale = THREE.MathUtils.clamp((totalImpactSpeed - 2.0) / 7.5, 0.55, 1.35);
-        callbacks.onFloorImpact(this.pelvisTmp.x, ragFloor.y, this.pelvisTmp.z, slapScale);
-      }
+    if (
+      totalImpactSpeed > 4.2 &&
+      (!this.playerState.onGround || totalImpactSpeed > 7.5) &&
+      this.playerState.impactFxCooldown <= 0
+    ) {
+      const slapScale = THREE.MathUtils.clamp((totalImpactSpeed - 2.0) / 7.5, 0.55, 1.35);
+      callbacks.onFloorImpact(this.pelvisTmp.x, ragFloor.y, this.pelvisTmp.z, slapScale);
+      this.playerState.impactFxCooldown = 0.16;
+    }
+
+    if (ragClearanceGrounded) {
+      this.playerState.airborneSinceImpactTime = 0;
+      this.playerState.peakDownSpeed = 0;
     }
 
     this.playerState.onGround =

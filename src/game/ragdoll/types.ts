@@ -44,6 +44,7 @@ export interface RigidSegment {
   radius: number;
   halfLen: number;
   touchedGround: boolean;
+  touchedCollider: boolean;
 }
 
 export const SEG = {
@@ -101,6 +102,8 @@ export interface PlayerRagdollState {
   dirX: number;
   dirZ: number;
   damageArmed: boolean;
+  impactDamageCooldown: number;
+  impactFxCooldown: number;
   lastImpactFloorY: number;
   airborneSinceImpactTime: number;
   peakDownSpeed: number;
@@ -241,6 +244,7 @@ export interface RagdollInternalContext {
   readonly _ptHandEnd: THREE.Vector3;
   readonly _ptFootAnkle: THREE.Vector3;
   readonly _ptFootToe: THREE.Vector3;
+  readonly _floorNormalTmp: { ny: number; nz: number };
 }
 
 export function createRagdollContext(
@@ -288,6 +292,7 @@ export function createRagdollContext(
       radius,
       halfLen,
       touchedGround: false,
+      touchedCollider: false,
     });
     getUpStartPos.push(new THREE.Vector3());
     getUpStartQuat.push(new THREE.Quaternion());
@@ -417,5 +422,6 @@ export function createRagdollContext(
     _ptHandEnd: new THREE.Vector3(0, -BONE_DIM.FORE_ARM * 0.5 - 0.045, 0),
     _ptFootAnkle: new THREE.Vector3(0, -BONE_DIM.SHIN * 0.5, 0),
     _ptFootToe: new THREE.Vector3(0, -BONE_DIM.SHIN * 0.5 - 0.02, 0.135),
+    _floorNormalTmp: { ny: 1, nz: 0 },
   };
 }

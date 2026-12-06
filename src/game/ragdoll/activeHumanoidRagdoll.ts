@@ -665,6 +665,18 @@ export class ActiveHumanoidRagdoll {
             hitTargetA = true;
             hitTargetB = true;
           }
+          if (impactSpeed > 4.2) {
+            const coreA = i === SEG.PELVIS || i === SEG.CHEST || i === SEG.HEAD;
+            const coreB = j === SEG.PELVIS || j === SEG.CHEST || j === SEG.HEAD;
+            if (ctxA.mode === 'LIMP' || ctxA.mode === 'GET_UP') {
+              const wA = impactSpeed * (coreA ? 1.0 : 0.88);
+              if (wA > ctxA.impactPeakSpeed) ctxA.impactPeakSpeed = wA;
+            }
+            if (ctxB.mode === 'LIMP' || ctxB.mode === 'GET_UP') {
+              const wB = impactSpeed * (coreB ? 1.0 : 0.88);
+              if (wB > ctxB.impactPeakSpeed) ctxB.impactPeakSpeed = wB;
+            }
+          }
           if (impactSpeed > 0.35) {
             ctxA.limpSettleTimer = 0;
             ctxB.limpSettleTimer = 0;

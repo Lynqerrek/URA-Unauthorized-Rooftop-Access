@@ -121,6 +121,15 @@ export interface WorldBoxCollider {
   maxZ: number;
   climbable: boolean;
   surface: SurfaceType;
+  isStairStep?: boolean;
+  stairRamp?: {
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+    startY: number;
+    endY: number;
+  };
 }
 
 export interface LadderVolume {

@@ -585,7 +585,9 @@ export class MovementEngine implements MovementRuntimeState {
         ctx.playerRig,
         ctx.animRuntime,
         ctx.onCameraImpactVel,
-        ctx.onSpawnImpactFx
+        ctx.onSpawnImpactFx,
+        ctx.settings,
+        ctx.onWasted
       );
       return;
     }
@@ -780,7 +782,9 @@ export class MovementEngine implements MovementRuntimeState {
         ctx.playerRig,
         ctx.animRuntime,
         ctx.onCameraImpactVel,
-        ctx.onSpawnImpactFx
+        ctx.onSpawnImpactFx,
+        ctx.settings,
+        ctx.onWasted
       );
       return;
     }
@@ -794,7 +798,9 @@ export class MovementEngine implements MovementRuntimeState {
         ctx.playerRig,
         ctx.animRuntime,
         ctx.onCameraImpactVel,
-        ctx.onSpawnImpactFx
+        ctx.onSpawnImpactFx,
+        ctx.settings,
+        ctx.onWasted
       );
       return;
     }

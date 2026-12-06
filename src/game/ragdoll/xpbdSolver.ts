@@ -127,6 +127,7 @@ export function integratePredict(ctx: RagdollInternalContext, dt: number): void 
     b.prevPos.copy(b.pos);
     b.prevQuat.copy(b.quat);
     b.touchedGround = false;
+    b.touchedCollider = false;
 
     b.pos.addScaledVector(b.vel, dt);
 
@@ -495,9 +496,9 @@ export function commitVelocities(ctx: RagdollInternalContext, dt: number): void 
     if (b.touchedGround) {
       // GTA 5 velocity-dependent ground friction: fast impacts slide & tumble before Coulomb friction settles
       const maxBounce =
-        ctx.mode === 'LIMP' && b.preVel.y < -4.2
-          ? Math.min(0.42, -b.preVel.y * 0.044)
-          : 0.02;
+        ctx.mode === 'LIMP' && b.preVel.y < -5.5
+          ? Math.min(0.28, -b.preVel.y * 0.032)
+          : 0.015;
       if (b.vel.y > maxBounce) {
         b.vel.y = maxBounce;
       }
@@ -513,6 +514,12 @@ export function commitVelocities(ctx: RagdollInternalContext, dt: number): void 
       if (b.vel.lengthSq() < 0.045 && b.angVel.lengthSq() < 0.25) {
         b.vel.multiplyScalar(0.62);
         b.angVel.multiplyScalar(0.62);
+      }
+    } else if (b.touchedCollider) {
+      // Prevent stair edges, curbs, or box corners from inventing upward launch velocities
+      const maxUp = Math.max(b.preVel.y + 0.15, 0.25);
+      if (b.vel.y > maxUp) {
+        b.vel.y = maxUp;
       }
     } else {
       const maxUp = Math.max(b.preVel.y + 0.8, 1.5);

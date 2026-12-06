@@ -277,14 +277,28 @@ export function createSanAndreasWorld(
     run: number,
     treadMat: THREE.Material
   ) => {
+    const topH = stepCount * rise;
+    const stairMinZ = startZ - stepCount * run;
+    const rampMeta = {
+      minX: centerX - width * 0.5,
+      maxX: centerX + width * 0.5,
+      minZ: stairMinZ,
+      maxZ: startZ,
+      startY: baseY + Math.min(0.035, rise * 0.15),
+      endY: baseY + topH,
+    };
     for (let i = 0; i < stepCount; i++) {
       const h = (i + 1) * rise;
       const cz = startZ - (i + 0.5) * run;
       addBoxCollider(centerX, baseY, cz, width, h, run, treadMat, true, 'concrete');
+      const stepCollider = colliders[colliders.length - 1];
+      stepCollider.isStairStep = true;
+      if (i === 0) {
+        stepCollider.stairRamp = rampMeta;
+      }
     }
-    const topH = stepCount * rise;
     const landingDepth = 2.0;
-    const landingZ = startZ - stepCount * run - landingDepth * 0.5;
+    const landingZ = stairMinZ - landingDepth * 0.5;
     addBoxCollider(centerX, baseY, landingZ, width, topH, landingDepth, treadMat, true, 'concrete');
 
     // Architectural concrete side curbs/stringers flanking the stairs

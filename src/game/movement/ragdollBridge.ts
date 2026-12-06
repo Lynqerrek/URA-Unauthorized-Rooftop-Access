@@ -4,7 +4,7 @@ import { AirBangHit, PHYSICS_CONSTANTS, PhysicsEngine } from '../physics';
 import { AnimRuntimeState } from '../playerAnims';
 import { PlayerRig } from '../playerModel';
 import { ActiveHumanoidRagdoll, LimpEntryStyle, RagdollEngine } from '../ragdoll';
-import { MovementState } from '../types';
+import { ControllerSettings, MovementState } from '../types';
 import { StaminaSprintController } from './staminaSprint';
 import { MovementRuntimeState, MovementStepContext } from './types';
 
@@ -112,7 +112,9 @@ export class RagdollBridgeController {
     playerRig: PlayerRig,
     animRuntime: AnimRuntimeState,
     onCameraImpactVel: (delta: number) => void,
-    onSpawnImpactFx: (x: number, y: number, z: number, strength: number) => void
+    onSpawnImpactFx: (x: number, y: number, z: number, strength: number) => void,
+    settings: ControllerSettings,
+    onWasted: () => void
   ): void {
     const len = Math.hypot(wallNx, wallNz);
     const nx = len > 1e-4 ? wallNx / len : -Math.sin(state.currentRotation);
@@ -135,12 +137,15 @@ export class RagdollBridgeController {
     const wallTouchZ = state.pos.z - nz * (PLAYER_RADIUS * 0.9);
     onSpawnImpactFx(wallTouchX, state.pos.y + 0.95, wallTouchZ, hitStrength * 0.92);
 
-    const dmg = Math.min(Math.max(0, state.health - 25), 10);
-    state.health = Math.max(Math.min(state.health, 25), state.health - dmg);
-    if (dmg > 0) {
-      state.recentDamage = dmg;
-      state.recentDamageTimer = 0.85;
-    }
+    const prevHealth = state.health;
+    this.staminaSprint.applyFallDamage(
+      state,
+      impactSpeed,
+      settings,
+      state.currentSurface,
+      onWasted
+    );
+    const dealtDamage = state.health < prevHealth;
 
     // Nudge minimally clear of the wall surface and slump straight down into GTA 5 Euphoria ragdoll
     state.pos.x += nx * 0.03;
@@ -162,7 +167,7 @@ export class RagdollBridgeController {
       fallVelX,
       fallVelY,
       fallVelZ,
-      true,
+      dealtDamage,
       true
     );
   }
@@ -175,7 +180,9 @@ export class RagdollBridgeController {
     playerRig: PlayerRig,
     animRuntime: AnimRuntimeState,
     onCameraImpactVel: (delta: number) => void,
-    onSpawnImpactFx: (x: number, y: number, z: number, strength: number) => void
+    onSpawnImpactFx: (x: number, y: number, z: number, strength: number) => void,
+    settings: ControllerSettings,
+    onWasted: () => void
   ): void {
     const horizLen = Math.hypot(hit.nx, hit.nz);
     const nx = horizLen > 1e-4 ? hit.nx / horizLen : -Math.sin(state.currentRotation);
@@ -207,14 +214,21 @@ export class RagdollBridgeController {
       hit.kind === 'ceiling' || (hit.kind === 'wall' && relBot >= 1.0);
     const isOpenDoorDive = hit.kind === 'door' && !hit.doorBlocked;
 
-    // Only high-speed full wall/door/overhead impacts graze minor non-lethal HP; railings & dummies deal 0 self-damage
-    if (hit.kind !== 'dummy' && !isLowObstacleTrip && !isOpenDoorDive && hit.inwardSpeed >= 4.8) {
-      const dmg = Math.min(Math.max(0, state.health - 25), Math.round(3 + hitStrength * 5));
-      state.health = Math.max(Math.min(state.health, 25), state.health - dmg);
-      if (dmg > 0) {
-        state.recentDamage = dmg;
-        state.recentDamageTimer = 0.85;
-      }
+    // GTA 5 kinetic collision damage: only genuinely fast, strong impacts into solid obstacles deal HP damage
+    let dealtDamage = false;
+    if (hit.kind !== 'dummy' && !isOpenDoorDive) {
+      const impactDamageSpeed = isLowObstacleTrip
+        ? hit.inwardSpeed * 0.82
+        : hit.inwardSpeed;
+      const prevHealth = state.health;
+      this.staminaSprint.applyFallDamage(
+        state,
+        impactDamageSpeed,
+        settings,
+        state.currentSurface,
+        onWasted
+      );
+      dealtDamage = state.health < prevHealth;
     }
 
     const preSpd = Math.hypot(hit.preVx, hit.preVz);
@@ -303,7 +317,7 @@ export class RagdollBridgeController {
       fallVelX,
       fallVelY,
       fallVelZ,
-      false,
+      dealtDamage,
       isWallSlamPose,
       isDiveTackle,
       limpStyle,
