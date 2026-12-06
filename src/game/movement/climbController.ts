@@ -355,10 +355,12 @@ export class ClimbController {
     const prevY = state.pos.y;
     const prevZ = state.pos.z;
 
-    state.climbTimer = Math.max(
-      0,
-      state.climbTimer - dt * this.staminaSprint.getStaminaClimbSpeedFactor(state, ctx.settings)
-    );
+    const climbSpeedFactor =
+      state.climbMode === 'LOW' || state.climbMode === 'VAULT_LOW'
+        ? 1.0
+        : this.staminaSprint.getStaminaClimbSpeedFactor(state, ctx.settings);
+
+    state.climbTimer = Math.max(0, state.climbTimer - dt * climbSpeedFactor);
     const p = 1 - state.climbTimer / state.climbDuration;
     ctx.animRuntime.climbProgress = p;
     ctx.animRuntime.climbMode = state.climbMode;

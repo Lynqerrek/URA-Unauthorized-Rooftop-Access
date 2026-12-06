@@ -298,6 +298,8 @@ export class LadderController {
       this.staminaSprint.decaySprintMeter(state, dt * 50.0, false);
       const mountRate = state.ladderAirCatch
         ? physClimbMult * (0.45 + 0.55 * staminaClimbFactor)
+        : state.ladderTopMount
+        ? physClimbMult
         : ladderClimbMult;
       state.ladderMountTimer = Math.max(0, state.ladderMountTimer - dt * mountRate);
       const mountP = THREE.MathUtils.clamp(
@@ -520,7 +522,7 @@ export class LadderController {
       ladderClimbMult;
     const speedDown = isSliding
       ? 6.4 * Math.max(0.88, physClimbMult)
-      : 1.78 * ladderClimbMult;
+      : 1.78 * physClimbMult;
     const targetClimb = climbDir > 0 ? speedUp : climbDir < 0 ? -speedDown : 0;
 
     state.ladderClimbSpeed = THREE.MathUtils.damp(
