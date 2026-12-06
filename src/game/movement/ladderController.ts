@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { CombatEngine } from '../combat';
-import { normalizeAngle, PHYSICS_CONSTANTS, PhysicsEngine, shortestAngleDiff } from '../physicsEngine';
+import { normalizeAngle, PHYSICS_CONSTANTS, PhysicsEngine, shortestAngleDiff } from '../physics';
 import { getPhysiqueModifiers } from '../physique';
 import { LadderPoseInfo } from '../playerAnims';
 import { RagdollEngine } from '../ragdoll';

@@ -4,7 +4,7 @@ import {
   PHYSICS_CONSTANTS,
   PhysicsEngine,
   shortestAngleDiff,
-} from '../physicsEngine';
+} from '../physics';
 import { FightingDummy, HitBodyPart, HitBodyPartPoints } from '../types';
 import {
   CombatContext,

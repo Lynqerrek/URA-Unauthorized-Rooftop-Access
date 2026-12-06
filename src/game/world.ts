@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { sampleWorldGroundHeight } from './physicsEngine';
+import { sampleWorldGroundHeight } from './physics';
 import { ActiveHumanoidRagdoll, RagdollEngine } from './ragdoll';
 import { HumanDummyBoxingStance } from './locomotion/dummyStance';
 import { createHumanDummyRig } from './playerModel';

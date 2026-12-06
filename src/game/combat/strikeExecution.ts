@@ -4,7 +4,7 @@ import {
   PHYSICS_CONSTANTS,
   PhysicsEngine,
   shortestAngleDiff,
-} from '../physicsEngine';
+} from '../physics';
 import { PunchStrikeType } from '../types';
 import { ImpactEvaluator } from './impactEvaluator';
 import { StrikeSelector } from './strikeSelector';

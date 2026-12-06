@@ -7,7 +7,7 @@ import {
   PHYSICS_CONSTANTS,
   PhysicsEngine,
   shortestAngleDiff,
-} from '../physicsEngine';
+} from '../physics';
 import { getPhysiqueModifiers } from '../physique';
 import { AnimRuntimeState } from '../playerAnims';
 import { RAGDOLL_RECOVER_DURATION, RagdollEngine } from '../ragdoll';

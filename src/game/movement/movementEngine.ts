@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { CombatContext, CombatEngine, CombatModeCheckContext } from '../combat';
-import { PHYSICS_CONSTANTS, PhysicsEngine } from '../physicsEngine';
+import { PHYSICS_CONSTANTS, PhysicsEngine } from '../physics';
 import { getPhysiqueModifiers } from '../physique';
 import { DoorReachInfo, LadderPoseInfo } from '../playerAnims';
 import { PlayerRig } from '../playerModel';

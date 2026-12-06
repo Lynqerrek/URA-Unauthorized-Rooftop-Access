@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { PhysicsEngine } from '../physicsEngine';
+import { PhysicsEngine } from '../physics';
 import { HitBodyPart, HitBodyPartPoints } from '../types';
 import { TargetLockController } from './targetLock';
 import {

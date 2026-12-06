@@ -1,4 +1,4 @@
-import { PhysicsEngine } from '../physicsEngine';
+import { PhysicsEngine } from '../physics';
 import { PunchStrikeType } from '../types';
 import { TargetLockController } from './targetLock';
 import { CombatContext, CombatRuntimeState, STRIKE_RANGE_GATES } from './types';

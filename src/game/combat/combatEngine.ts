@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { PhysicsEngine } from '../physicsEngine';
+import { PhysicsEngine } from '../physics';
 import {
   FightingDummy,
   HitBodyPart,

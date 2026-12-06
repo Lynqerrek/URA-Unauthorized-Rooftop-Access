@@ -14,7 +14,7 @@ import {
   PHYSICS_CONSTANTS,
   PhysicsEngine,
   shortestAngleDiff,
-} from './physicsEngine';
+} from './physics';
 import { getPhysiqueModifiers } from './physique';
 import { AnimRuntimeState, createAnimRuntime, updatePlayerAnimation } from './playerAnims';
 import { createPlayerRig, PlayerRig } from './playerModel';
