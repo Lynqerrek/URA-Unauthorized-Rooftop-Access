@@ -8,7 +8,7 @@ import {
   resetPlayerJointsToRest,
 } from './locomotion/animBaker';
 import { AnimClipId, AnimClipSpec, getClipSpecById } from './locomotion/spec';
-import { MAX_STAMINA, MovementEngine } from './movementEngine';
+import { MAX_STAMINA, MovementEngine } from './movement';
 import {
   normalizeAngle,
   PHYSICS_CONSTANTS,
