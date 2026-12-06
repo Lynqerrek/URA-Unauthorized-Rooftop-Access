@@ -13,12 +13,13 @@ import {
   stepActiveStandPostPhysics,
   stepLimpPostPhysics,
 } from './euphoriaBehavior';
-import { beginGetUp, stepGetUpMode } from './getUpRecovery';
+import { beginGetUp, getGetUpVulnerability, stepGetUpMode } from './getUpRecovery';
 import {
   applyKnockoutEntryImpulses,
   applyLimpEntryImpulses,
   applyStandingImpulse as applyStandingImpulseFn,
   interruptGetUp as interruptGetUpFn,
+  tryInterruptGetUp as tryInterruptGetUpFn,
 } from './impulses';
 import {
   refreshDynamicOffsetsFromRig,
@@ -149,6 +150,8 @@ export class ActiveHumanoidRagdoll {
     ctx.standBalanceDeficit = 0;
     ctx.standSpinAccum = 0;
     ctx.pinnedByPlayerTimer = 0;
+    ctx.pinCollapseCooldown = 0;
+    ctx.getUpBumpCooldown = 0;
     ctx.sweeperHitCooldown = 0;
     ctx.currentYaw = ctx.spawnYaw;
     ctx.standAnchorX = ctx.spawnX;
@@ -249,6 +252,19 @@ export class ActiveHumanoidRagdoll {
 
   public hasFinishedRecovery(): boolean {
     return this.ctx.getUpFinishedFlag;
+  }
+
+  public getGetUpProgress(): number {
+    if (this.ctx.mode !== 'GET_UP') return 0;
+    return THREE.MathUtils.clamp(
+      this.ctx.getUpTimer / Math.max(0.05, this.ctx.getUpDuration),
+      0,
+      1
+    );
+  }
+
+  public getGetUpVulnerability(): number {
+    return getGetUpVulnerability(this.ctx);
   }
 
   public consumeImpactPeakSpeed(): number {
@@ -443,6 +459,12 @@ export class ActiveHumanoidRagdoll {
     if (ctx.pinnedByPlayerTimer > 0) {
       ctx.pinnedByPlayerTimer = Math.max(0, ctx.pinnedByPlayerTimer - safeDt);
     }
+    if (ctx.pinCollapseCooldown > 0) {
+      ctx.pinCollapseCooldown = Math.max(0, ctx.pinCollapseCooldown - safeDt);
+    }
+    if (ctx.getUpBumpCooldown > 0) {
+      ctx.getUpBumpCooldown = Math.max(0, ctx.getUpBumpCooldown - safeDt);
+    }
     if (ctx.sweeperHitCooldown > 0) {
       ctx.sweeperHitCooldown = Math.max(0, ctx.sweeperHitCooldown - safeDt);
     }
@@ -617,11 +639,13 @@ export class ActiveHumanoidRagdoll {
     }
 
     if (maxImpact > 2.4) {
-      if (hitTargetA && ctxA.mode === 'GET_UP') {
-        a.interruptGetUp(-impDirX, -impDirY, -impDirZ, maxImpact);
+      if (hitTargetA && ctxA.mode === 'GET_UP' && ctxA.getUpBumpCooldown <= 0) {
+        ctxA.getUpBumpCooldown = 0.25;
+        tryInterruptGetUpFn(ctxA, -impDirX, -impDirY, -impDirZ, maxImpact);
       }
-      if (hitTargetB && ctxB.mode === 'GET_UP') {
-        b.interruptGetUp(impDirX, impDirY, impDirZ, maxImpact);
+      if (hitTargetB && ctxB.mode === 'GET_UP' && ctxB.getUpBumpCooldown <= 0) {
+        ctxB.getUpBumpCooldown = 0.25;
+        tryInterruptGetUpFn(ctxB, impDirX, impDirY, impDirZ, maxImpact);
       }
     }
 

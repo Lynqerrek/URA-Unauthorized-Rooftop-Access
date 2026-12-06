@@ -968,7 +968,7 @@ export function createSanAndreasWorld(
     // Overhead CanvasTexture health & damage-dealt billboard (only shown on human dummy)
     const hpCanvas = document.createElement('canvas');
     hpCanvas.width = 288;
-    hpCanvas.height = 84;
+    hpCanvas.height = 104;
     const hpCtx = hpCanvas.getContext('2d');
     const hpTex = new THREE.CanvasTexture(hpCanvas);
     hpTex.colorSpace = THREE.SRGBColorSpace;
@@ -980,7 +980,7 @@ export function createSanAndreasWorld(
     });
     const hpSprite = new THREE.Sprite(hpSpriteMat);
     hpSprite.position.set(dummyX, baseY + 2.12, dummyZ);
-    hpSprite.scale.set(1.32, 0.385, 1);
+    hpSprite.scale.set(1.32, 0.476, 1);
     dummyRoot.add(hpSprite);
 
     const stance = new HumanDummyBoxingStance(
@@ -1028,6 +1028,7 @@ export function createSanAndreasWorld(
     let koFloorTimer = 0;
     let stanceVelY = 0;
     let lastDummyMode = deathRagdoll.mode;
+    let meterHudTimer = 0;
     const _headTmp = new THREE.Vector3();
     const _chestTmp = new THREE.Vector3();
     const _posTmp = new THREE.Vector3();
@@ -1123,11 +1124,13 @@ export function createSanAndreasWorld(
         const isGettingUp = isDeadRagdoll && deathRagdoll.mode === 'GET_UP';
         const isTripped = isDeadRagdoll && !isKO && !isGettingUp;
         const partTag = formatHitPartTag(dummyObj.lastHitBodyPart);
+        const vuln = isGettingUp ? deathRagdoll.getGetUpVulnerability() : 0;
+        const vulnPct = Math.round(vuln * 100);
 
         hpCtx.clearRect(0, 0, hpCanvas.width, hpCanvas.height);
 
         hpCtx.fillStyle = 'rgba(18, 21, 26, 0.94)';
-        hpCtx.fillRect(8, 6, 272, 72);
+        hpCtx.fillRect(8, 6, 272, 92);
         hpCtx.strokeStyle = isGettingUp
           ? 'rgba(78, 168, 79, 0.85)'
           : isTripped
@@ -1136,12 +1139,12 @@ export function createSanAndreasWorld(
           ? 'rgba(248, 113, 113, 0.85)'
           : 'rgba(255, 255, 255, 0.24)';
         hpCtx.lineWidth = 2;
-        hpCtx.strokeRect(8, 6, 272, 72);
+        hpCtx.strokeRect(8, 6, 272, 92);
 
         hpCtx.font = '600 15px "Plus Jakarta Sans", sans-serif';
         hpCtx.fillStyle = '#f5f5f4';
         hpCtx.textAlign = 'left';
-        hpCtx.fillText('HUMAN DUMMY', 18, 26);
+        hpCtx.fillText('HUMAN DUMMY', 18, 25);
 
         hpCtx.font = '600 15px "JetBrains Mono", monospace';
         hpCtx.textAlign = 'right';
@@ -1157,27 +1160,67 @@ export function createSanAndreasWorld(
         hpCtx.fillText(
           isGettingUp ? 'GETTING UP' : isTripped ? 'LOST BALANCE' : isKO ? 'KO' : `${hpCur} / ${dummyObj.maxHealth}`,
           270,
-          26
+          25
+        );
+
+        // HP bar
+        hpCtx.fillStyle = 'rgba(0, 0, 0, 0.84)';
+        hpCtx.fillRect(18, 32, 252, 9);
+        if (hpRatio > 0) {
+          hpCtx.fillStyle = flash > 0.45 ? '#ef4444' : hpRatio <= 0.28 ? '#dc2626' : '#c93434';
+          hpCtx.fillRect(18, 32, Math.max(2, Math.round(252 * hpRatio)), 9);
+        }
+
+        // Get-Up Ragdoll Meter (decreases from 100% -> 0% as dummy approaches full stand up)
+        hpCtx.font = '600 11px "JetBrains Mono", monospace';
+        hpCtx.textAlign = 'left';
+        hpCtx.fillStyle = isGettingUp ? '#e7e5e4' : isDeadRagdoll ? '#fbbf24' : '#78716c';
+        hpCtx.fillText(
+          isGettingUp ? 'RAGDOLL METER' : isDeadRagdoll ? 'RAGDOLL METER' : 'STANDING',
+          18,
+          55
+        );
+        hpCtx.textAlign = 'right';
+        hpCtx.fillStyle = isGettingUp
+          ? vuln > 0.6
+            ? '#fca5a5'
+            : vuln > 0.25
+            ? '#fde68a'
+            : '#86efac'
+          : isDeadRagdoll
+          ? '#fbbf24'
+          : '#78716c';
+        hpCtx.fillText(
+          isGettingUp ? `${vulnPct}%` : isDeadRagdoll ? '100%' : '0%',
+          270,
+          55
         );
 
         hpCtx.fillStyle = 'rgba(0, 0, 0, 0.84)';
-        hpCtx.fillRect(18, 34, 252, 10);
-        if (hpRatio > 0) {
-          hpCtx.fillStyle = flash > 0.45 ? '#ef4444' : hpRatio <= 0.28 ? '#dc2626' : '#c93434';
-          hpCtx.fillRect(18, 34, Math.max(2, Math.round(252 * hpRatio)), 10);
+        hpCtx.fillRect(18, 59, 252, 7);
+        const meterFill = isGettingUp ? vuln : isDeadRagdoll ? 1 : 0;
+        if (meterFill > 0.005) {
+          hpCtx.fillStyle = isGettingUp
+            ? vuln > 0.6
+              ? '#ef4444'
+              : vuln > 0.25
+              ? '#f59e0b'
+              : '#4ea84f'
+            : '#f59e0b';
+          hpCtx.fillRect(18, 59, Math.max(2, Math.round(252 * meterFill)), 7);
         }
 
-        hpCtx.font = '700 15px "JetBrains Mono", monospace';
+        hpCtx.font = '700 14px "JetBrains Mono", monospace';
         hpCtx.textAlign = 'left';
         hpCtx.fillStyle = flash > 0.05 ? '#fca5a5' : '#e7e5e4';
         const lastLabel =
           lastDmg > 0 ? (partTag ? `-${lastDmg} ${partTag}` : `-${lastDmg} DMG`) : '0 DMG';
-        hpCtx.fillText(lastLabel, 18, 66);
+        hpCtx.fillText(lastLabel, 18, 87);
 
         hpCtx.font = '600 14px "JetBrains Mono", monospace';
         hpCtx.textAlign = 'right';
         hpCtx.fillStyle = '#d6d3d1';
-        hpCtx.fillText(`TOTAL ${totalDmg}`, 270, 66);
+        hpCtx.fillText(`TOTAL ${totalDmg}`, 270, 87);
 
         hpTex.needsUpdate = true;
       },
@@ -1185,10 +1228,6 @@ export function createSanAndreasWorld(
         if (dummyObj.health <= 0) {
           if (isDeadRagdoll) {
             isTrippedRagdoll = false;
-            if (deathRagdoll.mode === 'GET_UP' || deathRagdoll.mode === 'LIMP') {
-              koFloorTimer = 0;
-              deathRagdoll.allowAutoGetUp = false;
-            }
             deathRagdoll.applyStandingImpulse(
               impWorldX,
               impWorldY,
@@ -1198,6 +1237,10 @@ export function createSanAndreasWorld(
               strikeType,
               hitBodyPart
             );
+            if (deathRagdoll.mode === 'LIMP') {
+              koFloorTimer = 0;
+              deathRagdoll.allowAutoGetUp = false;
+            }
             dummyObj.updateHealthBar();
             return;
           }
@@ -1214,10 +1257,6 @@ export function createSanAndreasWorld(
           return;
         }
         if (isDeadRagdoll) {
-          if (deathRagdoll.mode === 'GET_UP' || deathRagdoll.mode === 'LIMP') {
-            koFloorTimer = 0;
-            deathRagdoll.allowAutoGetUp = false;
-          }
           deathRagdoll.applyStandingImpulse(
             impWorldX,
             impWorldY,
@@ -1227,6 +1266,10 @@ export function createSanAndreasWorld(
             strikeType,
             hitBodyPart
           );
+          if (deathRagdoll.mode === 'LIMP') {
+            koFloorTimer = 0;
+            deathRagdoll.allowAutoGetUp = false;
+          }
           dummyObj.updateHealthBar();
           return;
         }
@@ -1255,14 +1298,23 @@ export function createSanAndreasWorld(
         }
 
         if (isDeadRagdoll) {
-          koFloorTimer += dt;
-          if (koFloorTimer >= (isTrippedRagdoll ? 1.05 : 1.45)) {
-            deathRagdoll.allowAutoGetUp = true;
+          if (deathRagdoll.mode === 'LIMP') {
+            koFloorTimer += dt;
+            if (koFloorTimer >= (isTrippedRagdoll ? 1.05 : 1.45)) {
+              deathRagdoll.allowAutoGetUp = true;
+            }
           }
           deathRagdoll.step(dt);
           if (deathRagdoll.mode !== lastDummyMode) {
             lastDummyMode = deathRagdoll.mode;
+            meterHudTimer = 0;
             dummyObj.updateHealthBar();
+          } else if (deathRagdoll.mode === 'GET_UP') {
+            meterHudTimer += dt;
+            if (meterHudTimer >= 0.04) {
+              meterHudTimer = 0;
+              dummyObj.updateHealthBar();
+            }
           }
           deathRagdoll.getPelvisPosition(_pelTmp);
 
@@ -1469,6 +1521,7 @@ export function createSanAndreasWorld(
     const _pelTmp = new THREE.Vector3();
     let knockdowns = 0;
     let lastMode = standingRagdoll.mode;
+    let ragMeterHudTimer = 0;
 
     const ragDummyObj: FightingDummy = {
       id: 'ragdoll_dummy_1',
@@ -1503,9 +1556,11 @@ export function createSanAndreasWorld(
         const flash = THREE.MathUtils.clamp((ragDummyObj.damageFlashTimer ?? 0) / 1.4, 0, 1);
         const lastDmg = Math.max(0, Math.round(ragDummyObj.lastDamageDealt ?? 0));
         const partTag = formatHitPartTag(ragDummyObj.lastHitBodyPart);
+        const vuln = mode === 'GET_UP' ? standingRagdoll.getGetUpVulnerability() : mode === 'LIMP' ? 1 : 0;
+        const vulnPct = Math.round(vuln * 100);
 
         const stateLabel =
-          mode === 'GET_UP' ? 'STANDING UP' : mode === 'LIMP' ? 'FALLEN' : 'BALANCING';
+          mode === 'GET_UP' ? `UP · ${vulnPct}%` : mode === 'LIMP' ? 'FALLEN' : 'BALANCING';
         const stateColor =
           mode === 'GET_UP' ? '#86efac' : mode === 'LIMP' ? '#fbbf24' : '#7ce07d';
 
@@ -1533,15 +1588,27 @@ export function createSanAndreasWorld(
 
         statusCtx.fillStyle = 'rgba(0, 0, 0, 0.84)';
         statusCtx.fillRect(18, 34, 252, 8);
-        statusCtx.fillStyle =
-          mode === 'LIMP' ? '#f59e0b' : mode === 'GET_UP' ? '#4ea84f' : '#3b82f6';
-        statusCtx.fillRect(18, 34, 252, 8);
+        if (mode === 'GET_UP') {
+          if (vuln > 0.005) {
+            statusCtx.fillStyle = vuln > 0.6 ? '#ef4444' : vuln > 0.25 ? '#f59e0b' : '#4ea84f';
+            statusCtx.fillRect(18, 34, Math.max(2, Math.round(252 * vuln)), 8);
+          }
+        } else {
+          statusCtx.fillStyle = mode === 'LIMP' ? '#f59e0b' : '#3b82f6';
+          statusCtx.fillRect(18, 34, 252, 8);
+        }
 
         statusCtx.font = '600 14px "JetBrains Mono", monospace';
         statusCtx.textAlign = 'left';
         statusCtx.fillStyle = flash > 0.05 ? '#fca5a5' : '#e7e5e4';
         const hitLabel =
-          lastDmg > 0 ? (partTag ? `HIT ${lastDmg} ${partTag}` : `HIT ${lastDmg}`) : 'SHOVE / PUNCH';
+          mode === 'GET_UP'
+            ? `RAGDOLL METER`
+            : lastDmg > 0
+            ? partTag
+              ? `HIT ${lastDmg} ${partTag}`
+              : `HIT ${lastDmg}`
+            : 'SHOVE / PUNCH';
         statusCtx.fillText(hitLabel, 18, 64);
 
         statusCtx.textAlign = 'right';
@@ -1582,10 +1649,18 @@ export function createSanAndreasWorld(
             knockdowns += 1;
           }
           lastMode = standingRagdoll.mode;
+          ragMeterHudTimer = 0;
           ragDummyObj.updateHealthBar();
         } else if (standingRagdoll.mode !== lastMode) {
           lastMode = standingRagdoll.mode;
+          ragMeterHudTimer = 0;
           ragDummyObj.updateHealthBar();
+        } else if (standingRagdoll.mode === 'GET_UP') {
+          ragMeterHudTimer += dt;
+          if (ragMeterHudTimer >= 0.04) {
+            ragMeterHudTimer = 0;
+            ragDummyObj.updateHealthBar();
+          }
         }
 
         standingRagdoll.getPelvisPosition(_pelTmp);

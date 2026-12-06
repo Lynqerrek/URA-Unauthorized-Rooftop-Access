@@ -165,6 +165,8 @@ export interface RagdollInternalContext {
   standBalanceDeficit: number;
   standSpinAccum: number;
   pinnedByPlayerTimer: number;
+  pinCollapseCooldown: number;
+  getUpBumpCooldown: number;
   sweeperHitCooldown: number;
 
   readonly getUpStartPos: THREE.Vector3[];
@@ -340,6 +342,8 @@ export function createRagdollContext(
     standBalanceDeficit: 0,
     standSpinAccum: 0,
     pinnedByPlayerTimer: 0,
+    pinCollapseCooldown: 0,
+    getUpBumpCooldown: 0,
     sweeperHitCooldown: 0,
 
     getUpStartPos,

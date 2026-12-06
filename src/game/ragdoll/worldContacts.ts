@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { applyStandingImpulse, interruptGetUp } from './impulses';
+import { getGetUpVulnerability } from './getUpRecovery';
+import { applyStandingImpulse, interruptGetUp, tryInterruptGetUp } from './impulses';
 import {
   RagdollInternalContext,
   RigidSegment,
@@ -199,16 +200,17 @@ export function resolveStandingPlayerPush(
   const minCoreY = Math.min(pel.pos.y, chest.pos.y, head.pos.y);
   const maxCoreY = Math.max(pel.pos.y, chest.pos.y, head.pos.y);
 
-  // 1. Check if player is standing ON or directly OVER the NPC (pins NPC & blocks GET_UP)
+  // 1. Check if player is standing ON or directly OVER the NPC (adds weight & probably ragdolls rising GET_UP)
   let standingOver = false;
   const coreIndices = [SEG.PELVIS, SEG.CHEST, SEG.HEAD, SEG.L_THIGH, SEG.R_THIGH];
   for (let k = 0; k < coreIndices.length; k++) {
     const b = ctx.bodies[coreIndices[k]];
     const dx = pos.x - b.pos.x;
     const dz = pos.z - b.pos.z;
-    const overRadius = playerRadius + b.radius + 0.16;
+    const overRadius = playerRadius + b.radius + 0.12;
     if (
       dx * dx + dz * dz <= overRadius * overRadius &&
+      pos.y >= b.pos.y - 0.05 &&
       pos.y <= b.pos.y + b.radius + 0.45 &&
       pos.y + playerHeight >= minCoreY - 0.12
     ) {
@@ -221,8 +223,15 @@ export function resolveStandingPlayerPush(
     ctx.pinnedByPlayerTimer = Math.max(ctx.pinnedByPlayerTimer, 0.25);
     if (ctx.mode === 'GET_UP') {
       const p = ctx.getUpTimer / Math.max(0.1, ctx.getUpDuration);
-      if (p < 0.94) {
-        interruptGetUp(ctx, vel.x * 0.4, -2.0, vel.z * 0.4, 2.2);
+      if (ctx.getUpTimer >= 0.18 && p < 0.96 && ctx.pinCollapseCooldown <= 0) {
+        ctx.pinCollapseCooldown = 0.24;
+        const meter = getGetUpVulnerability(ctx);
+        const pinRagdollProb = THREE.MathUtils.lerp(0.38, 0.88, meter);
+        if (Math.random() < pinRagdollProb) {
+          interruptGetUp(ctx, vel.x * 0.4, -2.0, vel.z * 0.4, 2.2);
+        } else {
+          ctx.standBalanceDeficit = Math.min(1.5, ctx.standBalanceDeficit + 0.16);
+        }
       }
     }
     // Push down overlapped core segments into the ground under player's weight
@@ -292,8 +301,9 @@ export function resolveStandingPlayerPush(
         vel.z -= nz * relInto * 0.28;
         ctx.limpSettleTimer = 0;
 
-        if (ctx.mode === 'GET_UP' && relInto > 2.8) {
-          interruptGetUp(ctx, nx * relInto * 1.4, -0.4, nz * relInto * 1.4, relInto * 1.15);
+        if (ctx.mode === 'GET_UP' && relInto > 2.8 && ctx.getUpBumpCooldown <= 0) {
+          ctx.getUpBumpCooldown = 0.25;
+          tryInterruptGetUp(ctx, nx * relInto * 1.4, -0.4, nz * relInto * 1.4, relInto * 1.15);
         }
       }
     }
@@ -465,8 +475,15 @@ function solveProbeWorldContact(
       if (doorVelIntoBody > 1.8) {
         b.vel.x += nx * doorVelIntoBody * 0.55;
         b.vel.z += nz * doorVelIntoBody * 0.55;
-        if (ctx.mode === 'GET_UP' && doorVelIntoBody > 2.4) {
-          interruptGetUp(ctx, nx * doorVelIntoBody * 1.4, 0.2, nz * doorVelIntoBody * 1.4, doorVelIntoBody * 1.1);
+        if (ctx.mode === 'GET_UP' && doorVelIntoBody > 2.4 && ctx.getUpBumpCooldown <= 0) {
+          ctx.getUpBumpCooldown = 0.25;
+          tryInterruptGetUp(
+            ctx,
+            nx * doorVelIntoBody * 1.4,
+            0.2,
+            nz * doorVelIntoBody * 1.4,
+            doorVelIntoBody * 1.1
+          );
         }
       }
 
@@ -599,7 +616,7 @@ export function applySweeperImpulses(ctx: RagdollInternalContext): void {
         const ax = avgVelX / hitCount;
         const az = avgVelZ / hitCount;
         if (ctx.mode === 'GET_UP') {
-          interruptGetUp(ctx, ax, 0.55, az, Math.max(2.6, maxTipSpd));
+          tryInterruptGetUp(ctx, ax, 0.55, az, Math.max(2.6, maxTipSpd));
         } else if (ctx.mode === 'ACTIVE_STAND' && maxTipSpd >= 2.2) {
           ctx.standBalanceDeficit = Math.min(1.5, ctx.standBalanceDeficit + 0.85);
           applyStandingImpulse(ctx, ax, 0.4, az, maxTipSpd * 1.45, false, undefined, 'STOMACH');

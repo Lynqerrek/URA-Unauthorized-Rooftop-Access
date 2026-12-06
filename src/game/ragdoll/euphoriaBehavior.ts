@@ -542,15 +542,20 @@ export function stepLimpPostPhysics(
       return true;
     }
 
+    const minLimpTime = ctx.pinnedByPlayerTimer > 0 ? 1.45 : 1.15;
+    const settleReady =
+      ctx.limpSettleTimer > 0.42 ||
+      (ctx.limpTimer > 2.65 && maxSpdSq < 1.1) ||
+      (ctx.pinnedByPlayerTimer > 0 && ctx.limpTimer > 1.45 && maxSpdSq < 1.8);
+
     if (
       ctx.allowAutoGetUp &&
-      ctx.pinnedByPlayerTimer <= 0 &&
       anyTouchedNow &&
       ctx.anyGroundTouched &&
       pelClearance < 0.56 &&
       ctx.impactStunTimer <= 0 &&
-      ctx.limpTimer > 1.15 &&
-      (ctx.limpSettleTimer > 0.42 || (ctx.limpTimer > 2.65 && maxSpdSq < 1.1))
+      ctx.limpTimer > minLimpTime &&
+      settleReady
     ) {
       onBeginGetUp(ctx);
     }

@@ -80,6 +80,21 @@ export function beginGetUp(ctx: RagdollInternalContext): void {
   ctx.mode = 'GET_UP';
   ctx.getUpTimer = 0;
   ctx.getUpFinishedFlag = false;
+  ctx.standStaggerTimer = 0;
+  ctx.standBalanceDeficit = 0;
+  ctx.pinCollapseCooldown = 0.18;
+  ctx.getUpBumpCooldown = 0;
+}
+
+/**
+ * Get-Up Vulnerability Meter (1.0 -> 0.0):
+ * Starts at 1.0 when beginning to get up from the floor and decreases smoothly
+ * toward 0.0 as the character approaches full upright stance.
+ */
+export function getGetUpVulnerability(ctx: RagdollInternalContext): number {
+  if (ctx.mode !== 'GET_UP') return 0;
+  const p = THREE.MathUtils.clamp(ctx.getUpTimer / Math.max(0.05, ctx.getUpDuration), 0, 1);
+  return Math.pow(1 - p, 1.35);
 }
 
 export function evaluateGetUpTargetPose(ctx: RagdollInternalContext, p: number): void {
@@ -379,12 +394,22 @@ export function stepGetUpMode(
 ): void {
   const pel = ctx.bodies[SEG.PELVIS];
 
-  ctx.getUpTimer += safeDt;
+  if (ctx.standStaggerTimer > 0) {
+    ctx.standStaggerTimer = Math.max(0, ctx.standStaggerTimer - safeDt);
+  }
+  if (ctx.standBalanceDeficit > 0) {
+    const deficitDecay = ctx.standStaggerTimer > 0.15 ? 0.08 : 0.24;
+    ctx.standBalanceDeficit = Math.max(0, ctx.standBalanceDeficit - safeDt * deficitDecay);
+  }
+
+  const timerRate =
+    ctx.pinnedByPlayerTimer > 0 ? 0.58 : ctx.standStaggerTimer > 0 ? 0.48 : 1.0;
+  ctx.getUpTimer += safeDt * timerRate;
   const p = THREE.MathUtils.clamp(ctx.getUpTimer / ctx.getUpDuration, 0, 1);
   evaluateGetUpTargetPose(ctx, p);
 
-  // Run physics early with active get-up PD torques, then blend smoothly (Phys2Anim) into the floor-grounded pose
-  if (p < 0.86) {
+  // Run physics early with active get-up PD torques (or whenever staggered/pinned), then blend smoothly into pose
+  if (p < 0.86 || ctx.standStaggerTimer > 0 || ctx.pinnedByPlayerTimer > 0) {
     const subSteps = 2;
     const subDt = safeDt / subSteps;
     for (let s = 0; s < subSteps; s++) {
@@ -397,6 +422,13 @@ export function stepGetUpMode(
 
   const startFade = 1 - THREE.MathUtils.smoothstep(p, 0.0, 0.34);
   const animGuide = THREE.MathUtils.smoothstep(p, 0.02, 0.76);
+  const baseFollowRate = THREE.MathUtils.lerp(0.18, 1.0, animGuide);
+  const staggerCap =
+    ctx.standStaggerTimer > 0
+      ? THREE.MathUtils.lerp(0.32, 0.78, 1 - Math.min(1, ctx.standStaggerTimer / 0.38))
+      : 1.0;
+  const pinCap = ctx.pinnedByPlayerTimer > 0 ? 0.42 : 1.0;
+  const followRate = Math.min(baseFollowRate, staggerCap, pinCap);
   // Softly move from exact fallen start pose -> animated pose during the first 0.34s so start never pops
   for (let i = 0; i < SEG_COUNT; i++) {
     const b = ctx.bodies[i];
@@ -410,13 +442,12 @@ export function stepGetUpMode(
       ctx._qWorkC.copy(ctx.getUpTargetQuat[i]);
     }
 
-    const followRate = THREE.MathUtils.lerp(0.18, 1.0, animGuide);
     b.pos.lerp(ctx._vWorkB, followRate);
     b.quat.slerp(ctx._qWorkC, followRate).normalize();
     b.prevPos.copy(b.pos);
     b.prevQuat.copy(b.quat);
     b.vel.subVectors(b.pos, ctx._vWorkA).divideScalar(safeDt);
-    b.angVel.multiplyScalar(1 - animGuide * 0.85);
+    b.angVel.multiplyScalar(1 - animGuide * (ctx.standStaggerTimer > 0 ? 0.45 : 0.85));
     b.touchedGround = true;
   }
 

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { HitBodyPart, PunchStrikeType } from '../types';
+import { getGetUpVulnerability } from './getUpRecovery';
 import {
   normalizeAngleRad,
   RagdollInternalContext,
@@ -55,6 +56,87 @@ export function interruptGetUp(
     ctx.bodies[SEG.R_THIGH].angVel.set(-tipAxisX * 1.7 * pwr, 0, -tipAxisZ * 1.7 * pwr);
   }
   return true;
+}
+
+/**
+ * Evaluates whether an impact/shove during GET_UP ragdolls the character back into LIMP.
+ * Uses the Get-Up Vulnerability meter (1.0 -> 0.0 as get-up nears completion):
+ * the lower the meter, the closer the ragdoll probability is to when he is just standing.
+ */
+export function tryInterruptGetUp(
+  ctx: RagdollInternalContext,
+  impWorldX: number,
+  impWorldY: number,
+  impWorldZ: number,
+  strength = 2.0,
+  hitBodyPart?: HitBodyPart,
+  strikeType?: PunchStrikeType
+): boolean {
+  if (ctx.mode !== 'GET_UP') return false;
+
+  const isLowLegKick = strikeType === 'LOW_LEG_KICK';
+  const isFrontPushKick = strikeType === 'FRONT_PUSH_KICK';
+  const isRoundhouseKick = strikeType === 'ROUNDHOUSE_KICK';
+  const isOverhand = strikeType === 'RIGHT_OVERHAND' || strikeType === 'LEFT_OVERHAND';
+
+  const deficitAdd = !strikeType
+    ? Math.min(0.32, strength * 0.085)
+    : strikeType === 'JAB'
+    ? 0.24
+    : isLowLegKick || hitBodyPart === 'L_LEG' || hitBodyPart === 'R_LEG'
+    ? 0.56
+    : isFrontPushKick || isRoundhouseKick || isOverhand
+    ? 0.52
+    : 0.38;
+  ctx.standBalanceDeficit = Math.min(1.5, ctx.standBalanceDeficit + deficitAdd);
+
+  let standingProb = 0;
+  if (strikeType) {
+    const legSweepDrop =
+      (hitBodyPart === 'L_LEG' || hitBodyPart === 'R_LEG') &&
+      ctx.standBalanceDeficit >= 0.78 &&
+      strength >= 5.6;
+    const heavyHeadDrop =
+      hitBodyPart === 'HEAD' &&
+      ctx.standBalanceDeficit >= 0.86 &&
+      strength >= 6.0;
+    const slamDrop = ctx.standBalanceDeficit >= 0.98;
+
+    if (legSweepDrop || heavyHeadDrop || slamDrop) {
+      standingProb = 1.0;
+    } else if (strikeType === 'JAB') {
+      standingProb = ctx.standBalanceDeficit > 0.55 ? 0.10 : 0.0;
+    } else if (isLowLegKick || hitBodyPart === 'L_LEG' || hitBodyPart === 'R_LEG') {
+      standingProb = ctx.standBalanceDeficit > 0.50 ? 0.32 : 0.14;
+    } else if (isFrontPushKick || isRoundhouseKick || isOverhand) {
+      standingProb = ctx.standBalanceDeficit > 0.50 ? 0.26 : 0.10;
+    } else {
+      standingProb = ctx.standBalanceDeficit > 0.55 ? 0.16 : 0.03;
+    }
+  } else {
+    if (ctx.standBalanceDeficit >= 0.98) {
+      standingProb = 1.0;
+    } else if (strength >= 4.15) {
+      standingProb = 0.32;
+    } else if (strength >= 3.0) {
+      standingProb = ctx.standBalanceDeficit > 0.50 ? 0.19 : 0.045;
+    } else {
+      standingProb = 0.0;
+    }
+  }
+
+  const earlyGetUpProb = strikeType
+    ? 1.0
+    : THREE.MathUtils.clamp((strength - 1.1) / 1.35, 0.25, 0.98);
+  const meter = getGetUpVulnerability(ctx);
+  const ragdollProb = THREE.MathUtils.lerp(standingProb, earlyGetUpProb, meter);
+
+  if (Math.random() < ragdollProb) {
+    return interruptGetUp(ctx, impWorldX, impWorldY, impWorldZ, strength, hitBodyPart);
+  }
+
+  ctx.standStaggerTimer = Math.max(ctx.standStaggerTimer, strikeType ? 0.36 : 0.24);
+  return false;
 }
 
 export function applyLimpEntryImpulses(
@@ -506,13 +588,25 @@ export function applyStandingImpulse(
       ctx.flailSeed = (Math.abs(ctx.currentYaw) * 3.7 + Math.abs(impWorldX - impWorldZ)) % (Math.PI * 2);
     }
   } else {
-    if (ctx.mode === 'GET_UP' && (Boolean(strikeType) || strength >= 1.45)) {
-      ctx.mode = 'LIMP';
-      ctx.getUpTimer = 0;
-      ctx.getUpFinishedFlag = false;
-      ctx.limpTimer = 0;
-      ctx.limpAirTime = 0;
-      ctx.bodies[SEG.PELVIS].vel.y = Math.min(ctx.bodies[SEG.PELVIS].vel.y, -0.75);
+    if (ctx.mode === 'GET_UP') {
+      if (Boolean(strikeType) || strength >= 1.45) {
+        const interrupted = tryInterruptGetUp(
+          ctx,
+          impWorldX,
+          impWorldY,
+          impWorldZ,
+          strength,
+          hitBodyPart,
+          strikeType
+        );
+        if (!interrupted) {
+          ctx.limpSettleTimer = 0;
+          return;
+        }
+      } else {
+        ctx.standStaggerTimer = Math.max(ctx.standStaggerTimer, 0.20);
+        return;
+      }
     }
     ctx.limpSettleTimer = 0;
     ctx.impactStunTimer = Math.max(ctx.impactStunTimer, 0.52);
