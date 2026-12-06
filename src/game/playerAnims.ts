@@ -3339,9 +3339,12 @@ export function updatePlayerAnimation(
 
   joints.pelvis.position.x = d(joints.pelvis.position.x, TARGET.pelvisX);
   joints.pelvis.position.y = anim.basePelvisY + anim.pelvisIkDrop;
+  joints.pelvis.position.z = 0;
+  joints.rollPivot.position.x = 0;
   joints.rollPivot.position.y = useDirectRagdollHeight
     ? TARGET.rollPivotY
     : d(joints.rollPivot.position.y, TARGET.rollPivotY);
+  joints.rollPivot.position.z = 0;
 
   if (useDirectRagdollOrientation) {
     joints.rollPivot.rotation.set(TARGET.rollPivotX, TARGET.rollPivotYRot, TARGET.rollPivotZ);

@@ -356,6 +356,11 @@ export class RagdollBridgeController {
         }
       );
 
+      state.currentSurface = ragRef.surface;
+      if (ragResult === 'RECOVERED') {
+        return true;
+      }
+
       if (ctx.playerRagdoll.mode === 'GET_UP') {
         const swHit = physics.checkPlayerSweeperHit(state.pos, state.vel, 1.45);
         if (swHit) {
@@ -374,11 +379,6 @@ export class RagdollBridgeController {
       }
 
       ragdollEngine.resolveAllInterRagdollCollisions();
-
-      state.currentSurface = ragRef.surface;
-      if (ragResult === 'RECOVERED') {
-        return true;
-      }
 
       state.currentRotation = ragRef.currentRotation;
       state.grounded = ragRef.grounded;

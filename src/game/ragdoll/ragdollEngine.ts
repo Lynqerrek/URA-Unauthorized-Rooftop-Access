@@ -257,6 +257,7 @@ export class RagdollEngine {
       this.playerState.active = false;
       this.playerState.onGround = false;
       const recoveredYaw = normalizeAngleRad(playerRagdoll.getCurrentYaw());
+      playerRagdoll.mode = 'CALM';
       playerRagdoll.restoreProceduralRigFrame(true);
       callbacks.onRecovered(this.pelvisTmp.x, ragFloor.y, this.pelvisTmp.z, recoveredYaw);
       return 'RECOVERED';

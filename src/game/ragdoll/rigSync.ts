@@ -147,11 +147,20 @@ export function restoreProceduralRigFrame(
     j.pelvis.position.set(0, -0.002, 0);
   }
 
+  ctx.getUpFinishedFlag = false;
+  ctx.standStaggerTimer = 0;
+  ctx.standBalanceDeficit = 0;
+  ctx.pinnedByPlayerTimer = 0;
+  if (!ctx.returnToActiveStand) {
+    ctx.mode = 'CALM';
+  }
+
   j.contactShadow.position.set(0, 0.015, 0);
   j.contactShadow.scale.setScalar(1);
 }
 
 export function syncBonesToRig(ctx: RagdollInternalContext): void {
+  if (ctx.mode === 'CALM') return;
   const j = ctx.joints;
   const pel = ctx.bodies[SEG.PELVIS];
   const chest = ctx.bodies[SEG.CHEST];
